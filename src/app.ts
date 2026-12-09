@@ -1,0 +1,368 @@
+import { Hono, type Context } from "hono";
+import { cors } from "hono/cors";
+import {
+  DEFAULT_BASE_RPC_URL,
+  DEFAULT_GITHUB_REPO_URL,
+  getEndpointByPath,
+  SERVICE_NAME,
+} from "./lib/catalog";
+import type { FetchLike } from "./lib/fetch";
+import {
+  validateDomain,
+  validateEvmAddress,
+  validateGithubRepo,
+  validatePublicHttpUrl,
+  validateTokenChain,
+  ValidationError,
+} from "./lib/security";
+import {
+  buildPaymentRequiredResponse,
+  buildPaymentRequirements,
+  extractPaymentHeader,
+  resolveX402Config,
+  settleX402Payment,
+  verifyX402Payment,
+  type RuntimeEnv,
+} from "./lib/x402";
+import {
+  buildAgentJson,
+  buildLandingHtml,
+  buildLandingJson,
+  buildLlmsTxt,
+  buildX402ManifestJson,
+} from "./routes/discovery";
+import { handleMcpRequest } from "./routes/mcp";
+import { runDnsWhois } from "./services/dnsWhois";
+import { runGithubRepoIntel, UpstreamHttpError } from "./services/githubRepoIntel";
+import { runUrlToMarkdown } from "./services/markdown";
+import { runSiteAudit } from "./services/siteAudit";
+import { runTokenCheck } from "./services/tokenCheck";
+
+export interface AppDependencies {
+  fetcher?: FetchLike;
+}
+
+export function createApp(deps: AppDependencies = {}) {
+  const fetcher: FetchLike = deps.fetcher ?? fetch;
+  const app = new Hono<{ Bindings: RuntimeEnv }>();
+
+  app.use(
+    "*",
+    cors({
+      origin: "*",
+      allowMethods: ["GET", "POST", "OPTIONS"],
+      allowHeaders: [
+        "Content-Type",
+        "Accept",
+        "X-PAYMENT",
+        "PAYMENT-SIGNATURE",
+        "MCP-Session-Id",
+      ],
+      exposeHeaders: [
+        "X-PAYMENT-RESPONSE",
+        "PAYMENT-RESPONSE",
+        "PAYMENT-REQUIRED",
+      ],
+    }),
+  );
+
+  // Structured JSON request logging for Cloudflare Workers Observability
+  app.use("*", async (c, next) => {
+    const startMs = Date.now();
+    await next();
+    const url = new URL(c.req.url);
+    console.log(
+      JSON.stringify({
+        message: "request_completed",
+        service: SERVICE_NAME,
+        method: c.req.method,
+        path: url.pathname,
+        status: c.res.status,
+        durationMs: Date.now() - startMs,
+      }),
+    );
+  });
+
+  // Free discovery & health endpoints
+  app.get("/", (c) => {
+    const origin = new URL(c.req.url).origin;
+    const config = resolveX402Config(c.env);
+    const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
+    const accept = (c.req.header("accept") ?? "").toLowerCase();
+
+    if (accept.includes("application/json") && !accept.includes("text/html")) {
+      return c.json(buildLandingJson(origin, config, repoUrl));
+    }
+    return c.html(buildLandingHtml(origin, config, repoUrl));
+  });
+
+  app.get("/health", (c) => {
+    const config = resolveX402Config(c.env);
+    return c.json({
+      status: "ok",
+      service: SERVICE_NAME,
+      network: config.network,
+      payTo: config.payTo,
+    });
+  });
+
+  app.get("/llms.txt", (c) => {
+    const origin = new URL(c.req.url).origin;
+    const config = resolveX402Config(c.env);
+    const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
+    return c.text(buildLlmsTxt(origin, config, repoUrl), 200, {
+      "Content-Type": "text/plain; charset=utf-8",
+    });
+  });
+
+  app.get("/.well-known/agent.json", (c) => {
+    const origin = new URL(c.req.url).origin;
+    const config = resolveX402Config(c.env);
+    const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
+    return c.json(buildAgentJson(origin, config, repoUrl));
+  });
+
+  app.get("/.well-known/x402.json", (c) => {
+    const origin = new URL(c.req.url).origin;
+    const config = resolveX402Config(c.env);
+    return c.json(buildX402ManifestJson(origin, config));
+  });
+
+  // Streamable HTTP JSON-RPC 2.0 MCP Server
+  app.post("/mcp", async (c) => {
+    const origin = new URL(c.req.url).origin;
+    const config = resolveX402Config(c.env);
+    const res = await handleMcpRequest(c.req.raw, origin, config, c.env, fetcher);
+    // Ensure CORS headers are attached on raw Response returns (e.g. 402)
+    const headers = new Headers(res.headers);
+    if (!headers.has("Access-Control-Allow-Origin")) {
+      headers.set("Access-Control-Allow-Origin", "*");
+    }
+    return new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
+  });
+
+  // Helper to wrap paid GET routes with validation + x402 verify -> execute -> settle
+  async function handlePaidGet<T>(
+    c: Context<{ Bindings: RuntimeEnv }>,
+    path: string,
+    validateProvided: () => void,
+    validateRequired: () => void,
+    execute: () => Promise<T>,
+  ): Promise<Response> {
+    const spec = getEndpointByPath(path);
+    if (!spec) {
+      return c.json({ error: "Unknown paid endpoint" }, 500);
+    }
+
+    // Reject SSRF or malformed query inputs immediately without requesting/charging payment
+    try {
+      validateProvided();
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      throw err;
+    }
+
+    const config = resolveX402Config(c.env);
+    const requirements = buildPaymentRequirements(spec, c.req.url, config, "http");
+
+    if (!extractPaymentHeader(c.req.raw.headers)) {
+      return buildPaymentRequiredResponse(
+        requirements,
+        `Payment Required (${spec.priceUsd} USDC on Base) for ${spec.path}.`,
+      );
+    }
+
+    const verification = await verifyX402Payment(
+      c.req.raw.headers,
+      requirements,
+      config,
+      fetcher,
+    );
+    if (!verification.ok) {
+      return buildPaymentRequiredResponse(requirements, verification.error);
+    }
+
+    try {
+      validateRequired();
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      throw err;
+    }
+
+    let payload: T;
+    try {
+      payload = await execute();
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      if (err instanceof UpstreamHttpError) {
+        return c.json(
+          { error: err.message },
+          err.status === 404 ? 404 : 502,
+        );
+      }
+      console.error(
+        JSON.stringify({
+          message: "paid_route_execution_failed",
+          path,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+      return c.json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : "Upstream intelligence lookup failed.",
+        },
+        502,
+      );
+    }
+
+    const settlement = await settleX402Payment(verification, config, fetcher);
+    if (!settlement.ok) {
+      return buildPaymentRequiredResponse(requirements, settlement.error);
+    }
+
+    return c.json(payload, 200, {
+      "X-PAYMENT-RESPONSE": settlement.paymentResponseHeader,
+      "PAYMENT-RESPONSE": settlement.paymentResponseHeader,
+      "Cache-Control": "no-store",
+    });
+  }
+
+  // 1. GET /v1/site-audit?url=<https://...> — $0.01 USDC (10000)
+  app.get("/v1/site-audit", (c) => {
+    const rawUrl = c.req.query("url");
+    return handlePaidGet(
+      c,
+      "/v1/site-audit",
+      () => {
+        if (rawUrl !== undefined) validatePublicHttpUrl(rawUrl);
+      },
+      () => {
+        if (!rawUrl) {
+          throw new ValidationError("Missing required query parameter `url`.", "MISSING_PARAM");
+        }
+        validatePublicHttpUrl(rawUrl);
+      },
+      () => runSiteAudit(rawUrl!, fetcher),
+    );
+  });
+
+  // 2. GET /v1/markdown?url=<https://...> — $0.005 USDC (5000)
+  app.get("/v1/markdown", (c) => {
+    const rawUrl = c.req.query("url");
+    return handlePaidGet(
+      c,
+      "/v1/markdown",
+      () => {
+        if (rawUrl !== undefined) validatePublicHttpUrl(rawUrl);
+      },
+      () => {
+        if (!rawUrl) {
+          throw new ValidationError("Missing required query parameter `url`.", "MISSING_PARAM");
+        }
+        validatePublicHttpUrl(rawUrl);
+      },
+      () => runUrlToMarkdown(rawUrl!, fetcher),
+    );
+  });
+
+  // 3. GET /v1/dns-whois?domain=<example.com> — $0.005 USDC (5000)
+  app.get("/v1/dns-whois", (c) => {
+    const rawDomain = c.req.query("domain");
+    return handlePaidGet(
+      c,
+      "/v1/dns-whois",
+      () => {
+        if (rawDomain !== undefined) validateDomain(rawDomain);
+      },
+      () => {
+        if (!rawDomain) {
+          throw new ValidationError("Missing required query parameter `domain`.", "MISSING_PARAM");
+        }
+        validateDomain(rawDomain);
+      },
+      () => runDnsWhois(rawDomain!, fetcher),
+    );
+  });
+
+  // 4. GET /v1/github-repo-intel?repo=<owner/repo> — $0.01 USDC (10000)
+  app.get("/v1/github-repo-intel", (c) => {
+    const rawRepo = c.req.query("repo");
+    return handlePaidGet(
+      c,
+      "/v1/github-repo-intel",
+      () => {
+        if (rawRepo !== undefined) validateGithubRepo(rawRepo);
+      },
+      () => {
+        if (!rawRepo) {
+          throw new ValidationError("Missing required query parameter `repo`.", "MISSING_PARAM");
+        }
+        validateGithubRepo(rawRepo);
+      },
+      () => runGithubRepoIntel(rawRepo!, fetcher),
+    );
+  });
+
+  // 5. GET /v1/token-check?address=<0x...>&chain=base — $0.01 USDC (10000)
+  app.get("/v1/token-check", (c) => {
+    const rawAddress = c.req.query("address");
+    const rawChain = c.req.query("chain");
+    return handlePaidGet(
+      c,
+      "/v1/token-check",
+      () => {
+        if (rawAddress !== undefined) validateEvmAddress(rawAddress);
+        if (rawChain !== undefined) validateTokenChain(rawChain);
+      },
+      () => {
+        if (!rawAddress) {
+          throw new ValidationError("Missing required query parameter `address`.", "MISSING_PARAM");
+        }
+        validateEvmAddress(rawAddress);
+        validateTokenChain(rawChain);
+      },
+      () =>
+        runTokenCheck(rawAddress!, rawChain, {
+          fetcher,
+          rpcUrl: c.env.BASE_RPC_URL || DEFAULT_BASE_RPC_URL,
+        }),
+    );
+  });
+
+  app.notFound((c) => {
+    return c.json(
+      {
+        error: "Not Found",
+        service: SERVICE_NAME,
+        discovery: ["/", "/health", "/llms.txt", "/.well-known/agent.json", "/.well-known/x402.json", "/mcp"],
+      },
+      404,
+    );
+  });
+
+  app.onError((err, c) => {
+    console.error(
+      JSON.stringify({
+        message: "unhandled_worker_error",
+        path: new URL(c.req.url).pathname,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return c.json({ error: "Internal Server Error" }, 500);
+  });
+
+  return app;
+}

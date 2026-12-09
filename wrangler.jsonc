@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agent-intel-x402",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "vars": {
+    "PAY_TO": "0x0Eae54a6ecDb26597C6451e31A8706A55181Fbf0",
+    "NETWORK": "eip155:8453",
+    "USDC_ADDRESS": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "FACILITATOR_URL": "https://x402.org/facilitator",
+    "BASE_RPC_URL": "https://mainnet.base.org",
+    "GITHUB_REPO_URL": "https://github.com/dat2503/agent-intel-x402"
+  }
+}

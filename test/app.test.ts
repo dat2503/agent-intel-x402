@@ -1,0 +1,790 @@
+import { describe, expect, it } from "vitest";
+import { createApp } from "../src/app";
+import {
+  DEFAULT_NETWORK,
+  DEFAULT_PAY_TO,
+  DEFAULT_USDC_ADDRESS,
+} from "../src/lib/catalog";
+import type { FetchLike } from "../src/lib/fetch";
+import type { RuntimeEnv } from "../src/lib/x402";
+
+const TEST_ENV: RuntimeEnv = {
+  PAY_TO: DEFAULT_PAY_TO,
+  NETWORK: DEFAULT_NETWORK,
+  USDC_ADDRESS: DEFAULT_USDC_ADDRESS,
+  FACILITATOR_URL: "https://facilitator.test",
+  BASE_RPC_URL: "https://base-rpc.test",
+  GITHUB_REPO_URL: "https://github.com/dat2503/agent-intel-x402",
+};
+
+function makeValidPaymentHeader(): string {
+  const payload = {
+    x402Version: 1,
+    scheme: "exact",
+    network: DEFAULT_NETWORK,
+    payload: {
+      signature: "0xdeadbeef",
+      authorization: {
+        from: "0x1111111111111111111111111111111111111111",
+        to: DEFAULT_PAY_TO,
+        value: "10000",
+      },
+    },
+  };
+  return btoa(JSON.stringify(payload));
+}
+
+function encodeAbiString(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  const offset = "0000000000000000000000000000000000000000000000000000000000000020";
+  const len = bytes.length.toString(16).padStart(64, "0");
+  const hexBytes = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const padded = hexBytes.padEnd(Math.ceil(hexBytes.length / 64) * 64 || 64, "0");
+  return `0x${offset}${len}${padded}`;
+}
+
+function createMockFetcher(options: {
+  verifyOk?: boolean;
+  verifyReason?: string;
+  settleOk?: boolean;
+  settleReason?: string;
+} = {}): { fetcher: FetchLike; calls: string[] } {
+  const calls: string[] = [];
+  const verifyOk = options.verifyOk ?? true;
+  const settleOk = options.settleOk ?? true;
+
+  const fetcher: FetchLike = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    calls.push(url);
+
+    // Mock x402 facilitator
+    if (url === "https://facilitator.test/verify") {
+      return Response.json(
+        verifyOk
+          ? { isValid: true, payer: "0x1111111111111111111111111111111111111111" }
+          : { isValid: false, invalidReason: options.verifyReason ?? "insufficient_funds" },
+      );
+    }
+    if (url === "https://facilitator.test/settle") {
+      return Response.json(
+        settleOk
+          ? {
+              success: true,
+              transaction: "0xabc123def456",
+              network: DEFAULT_NETWORK,
+              payer: "0x1111111111111111111111111111111111111111",
+            }
+          : { success: false, errorReason: options.settleReason ?? "settlement_reverted" },
+      );
+    }
+
+    // Mock public site for site-audit & markdown
+    if (url === "https://example.com/" || url === "https://example.com") {
+      return new Response(
+        `<!doctype html>
+        <html lang="en">
+          <head>
+            <title>Example Agent Site</title>
+            <meta name="description" content="A clean test page for agent audits." />
+            <meta property="og:title" content="Example OG" />
+            <link rel="canonical" href="https://example.com/" />
+            <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"Example"}</script>
+          </head>
+          <body>
+            <nav><a href="/nav-ignored">Nav Link</a></nav>
+            <main>
+              <h1>Welcome Agents</h1>
+              <p>Read the <a href="/docs">documentation</a> and <a href="https://cloudflare.com">Cloudflare</a>.</p>
+            </main>
+            <footer>Footer copyright</footer>
+          </body>
+        </html>`,
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Strict-Transport-Security": "max-age=31536000",
+            "Content-Security-Policy": "default-src 'self'",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+          },
+        },
+      );
+    }
+    if (url === "https://example.com/robots.txt") {
+      return new Response("User-agent: *\nAllow: /\nSitemap: https://example.com/sitemap.xml\n", {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      });
+    }
+    if (url === "https://example.com/llms.txt") {
+      return new Response("# Example llms.txt\nDocs at https://example.com/docs\n", {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      });
+    }
+    if (url === "https://example.com/sitemap.xml") {
+      return new Response("<urlset></urlset>", {
+        status: 200,
+        headers: { "Content-Type": "application/xml" },
+      });
+    }
+
+    // Mock redirect-to-SSRF trap
+    if (url === "https://redirect-trap.example/") {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: "http://169.254.169.254/latest/meta-data/" },
+      });
+    }
+
+    // Mock Cloudflare DoH
+    if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+      const parsed = new URL(url);
+      const name = parsed.searchParams.get("name");
+      const type = parsed.searchParams.get("type");
+      if (name === "_dmarc.example.com" && type === "TXT") {
+        return Response.json({
+          Status: 0,
+          Answer: [
+            {
+              name,
+              type: 16,
+              TTL: 300,
+              data: '"v=DMARC1; p=reject; rua=mailto:dmarc@example.com"',
+            },
+          ],
+        });
+      }
+      if (type === "TXT") {
+        return Response.json({
+          Status: 0,
+          Answer: [{ name, type: 16, TTL: 300, data: '"v=spf1 include:_spf.example.com -all"' }],
+        });
+      }
+      if (type === "MX") {
+        return Response.json({
+          Status: 0,
+          Answer: [{ name, type: 15, TTL: 300, data: "10 mail.example.com." }],
+        });
+      }
+      if (type === "A") {
+        return Response.json({
+          Status: 0,
+          Answer: [{ name, type: 1, TTL: 300, data: "93.184.216.34" }],
+        });
+      }
+      if (type === "CAA") {
+        return Response.json({
+          Status: 0,
+          Answer: [{ name, type: 257, TTL: 300, data: '0 issue "letsencrypt.org"' }],
+        });
+      }
+      return Response.json({ Status: 0, Answer: [] });
+    }
+
+    // Mock RDAP
+    if (url.startsWith("https://rdap.org/domain/")) {
+      return Response.json({
+        ldhName: "example.com",
+        status: ["client transfer prohibited"],
+        events: [
+          { eventAction: "registration", eventDate: "1995-08-14T04:00:00Z" },
+          { eventAction: "expiration", eventDate: "2028-08-13T04:00:00Z" },
+        ],
+        nameservers: [{ ldhName: "a.iana-servers.net" }],
+        entities: [
+          {
+            roles: ["registrar"],
+            vcardArray: ["vcard", [["fn", {}, "text", "RESERVED-Internet Assigned Numbers Authority"]]],
+          },
+        ],
+        secureDNS: { delegationSigned: true },
+      });
+    }
+
+    // Mock GitHub API
+    if (url === "https://api.github.com/repos/cloudflare/workers-sdk") {
+      return Response.json({
+        full_name: "cloudflare/workers-sdk",
+        html_url: "https://github.com/cloudflare/workers-sdk",
+        description: "Cloudflare Workers SDK",
+        homepage: "https://developers.cloudflare.com/workers/",
+        default_branch: "main",
+        archived: false,
+        disabled: false,
+        fork: false,
+        stargazers_count: 3500,
+        forks_count: 800,
+        subscribers_count: 100,
+        open_issues_count: 150,
+        size: 120000,
+        language: "TypeScript",
+        topics: ["cloudflare", "workers"],
+        license: { spdx_id: "MIT", name: "MIT License" },
+        created_at: "2021-01-01T00:00:00Z",
+        updated_at: new Date().toISOString(),
+        pushed_at: new Date().toISOString(),
+      });
+    }
+    if (url.startsWith("https://api.github.com/repos/cloudflare/workers-sdk/commits")) {
+      return Response.json([
+        {
+          sha: "1234567890abcdef",
+          commit: {
+            message: "feat: improve wrangler dev\n\ndetails",
+            author: { name: "Dev", date: new Date().toISOString() },
+          },
+          author: { login: "cf-dev" },
+        },
+      ]);
+    }
+    if (url.startsWith("https://api.github.com/repos/cloudflare/workers-sdk/releases")) {
+      return Response.json([
+        {
+          tag_name: "wrangler@4.0.0",
+          name: "Wrangler 4.0.0",
+          published_at: new Date().toISOString(),
+          prerelease: false,
+          draft: false,
+        },
+      ]);
+    }
+
+    // Mock Base RPC
+    if (url === "https://base-rpc.test") {
+      const rpcBody = JSON.parse(String(init?.body ?? "{}")) as {
+        method: string;
+        params: Array<{ data?: string }>;
+      };
+      if (rpcBody.method === "eth_getCode") {
+        return Response.json({ jsonrpc: "2.0", id: 1, result: "0x6080604052" });
+      }
+      const data = rpcBody.params?.[0]?.data;
+      if (data === "0x06fdde03") {
+        return Response.json({ jsonrpc: "2.0", id: 1, result: encodeAbiString("USD Coin") });
+      }
+      if (data === "0x95d89b41") {
+        return Response.json({ jsonrpc: "2.0", id: 1, result: encodeAbiString("USDC") });
+      }
+      if (data === "0x313ce567") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: "0x0000000000000000000000000000000000000000000000000000000000000006",
+        });
+      }
+      if (data === "0x18160ddd") {
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: "0x000000000000000000000000000000000000000000000000000000e8d4a51000", // 1,000,000 USDC
+        });
+      }
+    }
+
+    // Mock DexScreener
+    if (url.startsWith("https://api.dexscreener.com/latest/dex/tokens/")) {
+      return Response.json({
+        pairs: [
+          {
+            chainId: "base",
+            dexId: "uniswap",
+            pairAddress: "0xpair1",
+            url: "https://dexscreener.com/base/0xpair1",
+            quoteToken: { symbol: "WETH" },
+            priceUsd: "1.0001",
+            priceChange: { h24: 0.01 },
+            liquidity: { usd: 25000000 },
+            volume: { h24: 12000000 },
+            fdv: 4000000000,
+          },
+        ],
+      });
+    }
+
+    return new Response("Not Found", { status: 404 });
+  };
+
+  return { fetcher, calls };
+}
+
+describe("Free discovery & health endpoints", () => {
+  const { fetcher } = createMockFetcher();
+  const app = createApp({ fetcher });
+
+  it("GET / serves HTML by default and JSON when Accept: application/json", async () => {
+    const htmlRes = await app.request("https://agent-intel.workers.dev/", {}, TEST_ENV);
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get("content-type")).toContain("text/html");
+    const html = await htmlRes.text();
+    expect(html).toContain("Agent Intel x402");
+    expect(html).toContain(DEFAULT_PAY_TO);
+    expect(html).toContain("/llms.txt");
+    expect(html).toContain("/.well-known/agent.json");
+    expect(html).toContain("/.well-known/x402.json");
+    expect(html).toContain("https://github.com/dat2503/agent-intel-x402");
+
+    const jsonRes = await app.request(
+      "https://agent-intel.workers.dev/",
+      { headers: { Accept: "application/json" } },
+      TEST_ENV,
+    );
+    expect(jsonRes.status).toBe(200);
+    const json = (await jsonRes.json()) as {
+      service: string;
+      endpoints: unknown[];
+      payment: { payTo: string; network: string };
+    };
+    expect(json.service).toBe("agent-intel-x402");
+    expect(json.endpoints).toHaveLength(5);
+    expect(json.payment.payTo).toBe(DEFAULT_PAY_TO);
+    expect(json.payment.network).toBe(DEFAULT_NETWORK);
+  });
+
+  it("GET /health returns exact service health metadata", async () => {
+    const res = await app.request("https://agent-intel.workers.dev/health", {}, TEST_ENV);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      status: "ok",
+      service: "agent-intel-x402",
+      network: DEFAULT_NETWORK,
+      payTo: DEFAULT_PAY_TO,
+    });
+  });
+
+  it("GET /llms.txt returns machine-readable agent instructions", async () => {
+    const res = await app.request("https://agent-intel.workers.dev/llms.txt", {}, TEST_ENV);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/plain");
+    const text = await res.text();
+    expect(text).toContain("/v1/site-audit");
+    expect(text).toContain("/v1/markdown");
+    expect(text).toContain("/v1/dns-whois");
+    expect(text).toContain("/v1/github-repo-intel");
+    expect(text).toContain("/v1/token-check");
+    expect(text).toContain(DEFAULT_PAY_TO);
+    expect(text).toContain("eip155:8453");
+  });
+
+  it("GET /.well-known/agent.json and /.well-known/x402.json expose all 5 paid routes", async () => {
+    const agentRes = await app.request(
+      "https://agent-intel.workers.dev/.well-known/agent.json",
+      {},
+      TEST_ENV,
+    );
+    expect(agentRes.status).toBe(200);
+    const agent = (await agentRes.json()) as {
+      name: string;
+      payment: { payTo: string };
+      skills: Array<{ id: string }>;
+    };
+    expect(agent.name).toBe("agent-intel-x402");
+    expect(agent.payment.payTo).toBe(DEFAULT_PAY_TO);
+    expect(agent.skills).toHaveLength(5);
+
+    const x402Res = await app.request(
+      "https://agent-intel.workers.dev/.well-known/x402.json",
+      {},
+      TEST_ENV,
+    );
+    expect(x402Res.status).toBe(200);
+    const manifest = (await x402Res.json()) as {
+      payTo: string;
+      network: string;
+      resources: Array<{ path: string; accepts: Array<{ extra: { bazaar: { discoverable: boolean } } }> }>;
+    };
+    expect(manifest.payTo).toBe(DEFAULT_PAY_TO);
+    expect(manifest.network).toBe(DEFAULT_NETWORK);
+    expect(manifest.resources).toHaveLength(5);
+    expect(manifest.resources[0].accepts[0].extra.bazaar.discoverable).toBe(true);
+  });
+
+  it("POST /mcp supports free initialize and tools/list", async () => {
+    const initRes = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+      },
+      TEST_ENV,
+    );
+    expect(initRes.status).toBe(200);
+    const initBody = (await initRes.json()) as { result: { serverInfo: { name: string } } };
+    expect(initBody.result.serverInfo.name).toBe("agent-intel-x402");
+
+    const listRes = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      },
+      TEST_ENV,
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      result: { tools: Array<{ name: string; _meta: { x402: { payTo: string; maxAmountRequired: string } } }> };
+    };
+    expect(listBody.result.tools).toHaveLength(5);
+    expect(listBody.result.tools.map((t) => t.name)).toEqual([
+      "site_audit",
+      "url_to_markdown",
+      "dns_whois",
+      "github_repo_intel",
+      "token_check",
+    ]);
+    expect(listBody.result.tools[0]._meta.x402.payTo).toBe(DEFAULT_PAY_TO);
+    expect(listBody.result.tools[0]._meta.x402.maxAmountRequired).toBe("10000");
+  });
+});
+
+describe("HTTP 402 Payment Required responses & pricing", () => {
+  const { fetcher } = createMockFetcher();
+  const app = createApp({ fetcher });
+
+  const routes: Array<{ path: string; expectedAmount: string }> = [
+    { path: "/v1/site-audit?url=https://example.com", expectedAmount: "10000" },
+    { path: "/v1/markdown?url=https://example.com", expectedAmount: "5000" },
+    { path: "/v1/dns-whois?domain=example.com", expectedAmount: "5000" },
+    { path: "/v1/github-repo-intel?repo=cloudflare/workers-sdk", expectedAmount: "10000" },
+    {
+      path: `/v1/token-check?address=${DEFAULT_USDC_ADDRESS}&chain=base`,
+      expectedAmount: "10000",
+    },
+  ];
+
+  for (const route of routes) {
+    it(`returns HTTP 402 with x402 + Bazaar metadata for ${route.path}`, async () => {
+      const res = await app.request(
+        `https://agent-intel.workers.dev${route.path}`,
+        {},
+        TEST_ENV,
+      );
+      expect(res.status).toBe(402);
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+      expect(res.headers.get("payment-required")).toBeTruthy();
+
+      const body = (await res.json()) as {
+        x402Version: number;
+        accepts: Array<{
+          scheme: string;
+          network: string;
+          asset: string;
+          payTo: string;
+          maxAmountRequired: string;
+          mimeType: string;
+          maxTimeoutSeconds: number;
+          extra: { bazaar: { discoverable: boolean; input: unknown; output: unknown } };
+        }>;
+      };
+      expect(body.x402Version).toBe(1);
+      expect(body.accepts).toHaveLength(1);
+      const accept = body.accepts[0];
+      expect(accept.scheme).toBe("exact");
+      expect(accept.network).toBe(DEFAULT_NETWORK);
+      expect(accept.asset).toBe(DEFAULT_USDC_ADDRESS);
+      expect(accept.payTo).toBe(DEFAULT_PAY_TO);
+      expect(accept.maxAmountRequired).toBe(route.expectedAmount);
+      expect(accept.mimeType).toBe("application/json");
+      expect(accept.maxTimeoutSeconds).toBe(60);
+      expect(accept.extra.bazaar.discoverable).toBe(true);
+      expect(accept.extra.bazaar.input).toBeDefined();
+      expect(accept.extra.bazaar.output).toBeDefined();
+    });
+  }
+
+  it("POST /mcp tools/call returns HTTP 402 when unpaid", async () => {
+    const res = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "tools/call",
+          params: { name: "dns_whois", arguments: { domain: "example.com" } },
+        }),
+      },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as { accepts: Array<{ maxAmountRequired: string; payTo: string }> };
+    expect(body.accepts[0].maxAmountRequired).toBe("5000");
+    expect(body.accepts[0].payTo).toBe(DEFAULT_PAY_TO);
+  });
+});
+
+describe("Facilitator verify & settle happy and rejection paths", () => {
+  it("executes all 5 paid routes and MCP tools/call on valid payment and sets X-PAYMENT-RESPONSE", async () => {
+    const { fetcher, calls } = createMockFetcher({ verifyOk: true, settleOk: true });
+    const app = createApp({ fetcher });
+    const paymentHeader = makeValidPaymentHeader();
+
+    // 1. site-audit
+    const siteRes = await app.request(
+      "https://agent-intel.workers.dev/v1/site-audit?url=https://example.com",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(siteRes.status).toBe(200);
+    expect(siteRes.headers.get("x-payment-response")).toBeTruthy();
+    const siteJson = (await siteRes.json()) as {
+      securityScore: number;
+      aiCrawlerReadiness: { score: number };
+      metadata: { title: string; jsonLdTypes: string[] };
+    };
+    expect(siteJson.securityScore).toBe(100);
+    expect(siteJson.aiCrawlerReadiness.score).toBe(100);
+    expect(siteJson.metadata.title).toBe("Example Agent Site");
+    expect(siteJson.metadata.jsonLdTypes).toContain("WebSite");
+
+    // 2. markdown (using PAYMENT-SIGNATURE header alias)
+    const mdRes = await app.request(
+      "https://agent-intel.workers.dev/v1/markdown?url=https://example.com",
+      { headers: { "PAYMENT-SIGNATURE": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(mdRes.status).toBe(200);
+    expect(mdRes.headers.get("x-payment-response")).toBeTruthy();
+    const mdJson = (await mdRes.json()) as {
+      markdown: string;
+      outboundLinks: string[];
+      wordCount: number;
+    };
+    expect(mdJson.markdown).toContain("# Welcome Agents");
+    expect(mdJson.markdown).not.toContain("Footer copyright");
+    expect(mdJson.outboundLinks).toContain("https://example.com/docs");
+    expect(mdJson.outboundLinks).toContain("https://cloudflare.com/");
+    expect(mdJson.wordCount).toBeGreaterThan(3);
+
+    // 3. dns-whois
+    const dnsRes = await app.request(
+      "https://agent-intel.workers.dev/v1/dns-whois?domain=example.com",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(dnsRes.status).toBe(200);
+    const dnsJson = (await dnsRes.json()) as {
+      emailSecurityScore: number;
+      spf: { allQualifier: string };
+      dmarc: { policy: string };
+      rdap: { available: boolean; registrar: string };
+    };
+    expect(dnsJson.emailSecurityScore).toBe(100);
+    expect(dnsJson.spf.allQualifier).toBe("-all");
+    expect(dnsJson.dmarc.policy).toBe("reject");
+    expect(dnsJson.rdap.available).toBe(true);
+
+    // 4. github-repo-intel
+    const ghRes = await app.request(
+      "https://agent-intel.workers.dev/v1/github-repo-intel?repo=cloudflare/workers-sdk",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(ghRes.status).toBe(200);
+    const ghJson = (await ghRes.json()) as {
+      repo: string;
+      activityTier: string;
+      metrics: { stars: number; license: string };
+      recentCommits: unknown[];
+      recentReleases: unknown[];
+    };
+    expect(ghJson.repo).toBe("cloudflare/workers-sdk");
+    expect(ghJson.activityTier).toBe("active");
+    expect(ghJson.metrics.stars).toBe(3500);
+    expect(ghJson.metrics.license).toBe("MIT");
+    expect(ghJson.recentCommits).toHaveLength(1);
+    expect(ghJson.recentReleases).toHaveLength(1);
+
+    // 5. token-check
+    const tokenRes = await app.request(
+      `https://agent-intel.workers.dev/v1/token-check?address=${DEFAULT_USDC_ADDRESS}&chain=base`,
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(tokenRes.status).toBe(200);
+    const tokenJson = (await tokenRes.json()) as {
+      contract: { hasBytecode: boolean; name: string; symbol: string; decimals: number; totalSupplyFormatted: string };
+      market: { pairCount: number; totalLiquidityUsd: number };
+      riskLevel: string;
+    };
+    expect(tokenJson.contract.hasBytecode).toBe(true);
+    expect(tokenJson.contract.name).toBe("USD Coin");
+    expect(tokenJson.contract.symbol).toBe("USDC");
+    expect(tokenJson.contract.decimals).toBe(6);
+    expect(tokenJson.contract.totalSupplyFormatted).toBe("1000000");
+    expect(tokenJson.market.pairCount).toBe(1);
+    expect(tokenJson.riskLevel).toBe("low");
+
+    // 6. MCP tools/call with valid payment
+    const mcpRes = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-PAYMENT": paymentHeader,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 42,
+          method: "tools/call",
+          params: { name: "dns_whois", arguments: { domain: "example.com" } },
+        }),
+      },
+      TEST_ENV,
+    );
+    expect(mcpRes.status).toBe(200);
+    expect(mcpRes.headers.get("x-payment-response")).toBeTruthy();
+    const mcpJson = (await mcpRes.json()) as {
+      id: number;
+      result: { structuredContent: { domain: string; emailSecurityScore: number } };
+    };
+    expect(mcpJson.id).toBe(42);
+    expect(mcpJson.result.structuredContent.domain).toBe("example.com");
+    expect(mcpJson.result.structuredContent.emailSecurityScore).toBe(100);
+
+    // Facilitator verify and settle were invoked
+    expect(calls.filter((u) => u.endsWith("/verify")).length).toBe(6);
+    expect(calls.filter((u) => u.endsWith("/settle")).length).toBe(6);
+  });
+
+  it("rejects malformed payment header with HTTP 402", async () => {
+    const { fetcher } = createMockFetcher();
+    const app = createApp({ fetcher });
+
+    const res = await app.request(
+      "https://agent-intel.workers.dev/v1/dns-whois?domain=example.com",
+      { headers: { "X-PAYMENT": "!!!not-valid-base64!!!" } },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("Invalid payment header");
+  });
+
+  it("rejects payment when facilitator /verify fails", async () => {
+    const { fetcher, calls } = createMockFetcher({
+      verifyOk: false,
+      verifyReason: "invalid_signature",
+    });
+    const app = createApp({ fetcher });
+
+    const res = await app.request(
+      "https://agent-intel.workers.dev/v1/dns-whois?domain=example.com",
+      { headers: { "X-PAYMENT": makeValidPaymentHeader() } },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("invalid_signature");
+    expect(calls.some((u) => u.endsWith("/settle"))).toBe(false);
+  });
+
+  it("returns HTTP 402 if facilitator /settle fails", async () => {
+    const { fetcher } = createMockFetcher({
+      verifyOk: true,
+      settleOk: false,
+      settleReason: "nonce_already_used",
+    });
+    const app = createApp({ fetcher });
+
+    const res = await app.request(
+      "https://agent-intel.workers.dev/v1/dns-whois?domain=example.com",
+      { headers: { "X-PAYMENT": makeValidPaymentHeader() } },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("nonce_already_used");
+  });
+});
+
+describe("SSRF & input validation guards", () => {
+  const { fetcher } = createMockFetcher();
+  const app = createApp({ fetcher });
+
+  const blockedUrls = [
+    "http://127.0.0.1",
+    "http://127.0.0.1:8787/admin",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://localhost/secret",
+    "http://sub.localhost/test",
+    "http://10.0.0.1/",
+    "http://172.16.0.1/",
+    "http://192.168.1.1/",
+    "http://[::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://metadata.google.internal/",
+    "http://2130706433/",
+    "ftp://example.com/file",
+    "file:///etc/passwd",
+    "not-a-url",
+  ];
+
+  for (const badUrl of blockedUrls) {
+    it(`rejects blocked/invalid URL: ${badUrl}`, async () => {
+      const res = await app.request(
+        `https://agent-intel.workers.dev/v1/site-audit?url=${encodeURIComponent(badUrl)}`,
+        {},
+        TEST_ENV,
+      );
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as { error: string; code: string };
+      expect(["SSRF_BLOCKED", "INVALID_URL"]).toContain(body.code);
+    });
+  }
+
+  it("blocks redirect-based SSRF to cloud metadata IP", async () => {
+    const res = await app.request(
+      `https://agent-intel.workers.dev/v1/site-audit?url=${encodeURIComponent("https://redirect-trap.example/")}`,
+      { headers: { "X-PAYMENT": makeValidPaymentHeader() } },
+      TEST_ENV,
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe("SSRF_BLOCKED");
+  });
+
+  it("rejects invalid domains, GitHub repos, EVM addresses, and unsupported chains", async () => {
+    const badDomains = ["localhost", "127.0.0.1", "https://example.com", "bad..com"];
+    for (const d of badDomains) {
+      const res = await app.request(
+        `https://agent-intel.workers.dev/v1/dns-whois?domain=${encodeURIComponent(d)}`,
+        {},
+        TEST_ENV,
+      );
+      expect(res.status).toBe(400);
+    }
+
+    const badRepos = ["onlyowner", "owner/../secret", "a/b/c"];
+    for (const r of badRepos) {
+      const res = await app.request(
+        `https://agent-intel.workers.dev/v1/github-repo-intel?repo=${encodeURIComponent(r)}`,
+        {},
+        TEST_ENV,
+      );
+      expect(res.status).toBe(400);
+    }
+
+    const badAddr = await app.request(
+      "https://agent-intel.workers.dev/v1/token-check?address=0x12345&chain=base",
+      {},
+      TEST_ENV,
+    );
+    expect(badAddr.status).toBe(400);
+
+    const badChain = await app.request(
+      `https://agent-intel.workers.dev/v1/token-check?address=${DEFAULT_USDC_ADDRESS}&chain=solana`,
+      {},
+      TEST_ENV,
+    );
+    expect(badChain.status).toBe(400);
+  });
+});

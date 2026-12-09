@@ -1,0 +1,370 @@
+import {
+  DEFAULT_GITHUB_REPO_URL,
+  PAID_ENDPOINTS,
+  SERVICE_NAME,
+  SERVICE_VERSION,
+} from "../lib/catalog";
+import { buildPaymentRequirements, type X402Config } from "../lib/x402";
+
+export function buildLandingJson(
+  origin: string,
+  config: X402Config,
+  githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
+): Record<string, unknown> {
+  return {
+    service: SERVICE_NAME,
+    version: SERVICE_VERSION,
+    description:
+      "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).",
+    payment: {
+      protocol: "x402",
+      scheme: "exact",
+      network: config.network,
+      asset: config.asset,
+      currency: "USDC",
+      decimals: 6,
+      payTo: config.payTo,
+      facilitatorUrl: config.facilitatorUrl,
+    },
+    discovery: {
+      health: `${origin}/health`,
+      llmsTxt: `${origin}/llms.txt`,
+      agentCard: `${origin}/.well-known/agent.json`,
+      x402Manifest: `${origin}/.well-known/x402.json`,
+      mcp: `${origin}/mcp`,
+      github: githubRepoUrl,
+    },
+    endpoints: PAID_ENDPOINTS.map((ep) => ({
+      id: ep.id,
+      name: ep.name,
+      method: ep.method,
+      path: ep.path,
+      url: `${origin}${ep.path}`,
+      example: `${origin}${ep.path}${ep.exampleQuery}`,
+      priceUsd: ep.priceUsd,
+      maxAmountRequired: ep.maxAmountRequired,
+      description: ep.description,
+      inputSchema: ep.inputSchema,
+    })),
+  };
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function buildLandingHtml(
+  origin: string,
+  config: X402Config,
+  githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
+): string {
+  const rows = PAID_ENDPOINTS.map(
+    (ep) => `
+      <tr>
+        <td><code>${ep.method} ${escapeHtml(ep.path)}</code></td>
+        <td><strong>${escapeHtml(ep.priceUsd)}</strong> <span class="muted">(${escapeHtml(ep.maxAmountRequired)} atomic)</span></td>
+        <td>${escapeHtml(ep.description)}</td>
+        <td><code>${escapeHtml(ep.exampleQuery)}</code></td>
+      </tr>`,
+  ).join("\n");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Intel x402 — Pay-Per-Call AI Agent Intelligence API &amp; MCP Server</title>
+  <meta name="description" content="Production pay-per-call AI agent intelligence API &amp; MCP server on Cloudflare Workers using x402 USDC payments on Base mainnet." />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #121826;
+      --border: #1f293d;
+      --text: #e6edf7;
+      --muted: #93a4bd;
+      --accent: #38bdf8;
+      --green: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 2rem 1rem 4rem;
+    }
+    .container { max-width: 1020px; margin: 0 auto; }
+    .badge {
+      display: inline-block;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: rgba(52, 211, 153, 0.14);
+      color: var(--green);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      margin-bottom: 0.75rem;
+    }
+    h1 { font-size: 2.1rem; margin: 0 0 0.5rem; letter-spacing: -0.02em; }
+    h2 { font-size: 1.25rem; margin: 2rem 0 0.75rem; }
+    p.lead { color: var(--muted); max-width: 760px; margin: 0 0 1.25rem; }
+    .links { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1.25rem 0 2rem; }
+    .links a {
+      color: var(--accent);
+      text-decoration: none;
+      padding: 0.45rem 0.8rem;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.9rem;
+    }
+    .links a:hover { border-color: var(--accent); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.25rem;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.75rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr:last-child td { border-bottom: none; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.85em;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 0.12rem 0.35rem;
+      border-radius: 4px;
+    }
+    pre {
+      margin: 0;
+      padding: 0.9rem 1rem;
+      background: #070a10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.85rem;
+    }
+    pre code { background: none; padding: 0; }
+    .muted { color: var(--muted); font-size: 0.85em; }
+    .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; }
+    .meta-item { background: #0d1320; border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem; }
+    .meta-item .label { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); }
+    .meta-item .val { font-family: ui-monospace, monospace; font-size: 0.82rem; word-break: break-all; margin-top: 0.25rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <span class="badge">LIVE • x402 USDC on Base Mainnet (${escapeHtml(config.network)})</span>
+    <h1>Agent Intel x402</h1>
+    <p class="lead">
+      Pay-per-call AI agent intelligence API &amp; Streamable HTTP MCP server running on Cloudflare Workers.
+      Zero API keys or subscriptions — pay per request in Base USDC via the <strong>x402</strong> protocol.
+    </p>
+
+    <div class="links">
+      <a href="/health">GET /health</a>
+      <a href="/llms.txt">GET /llms.txt</a>
+      <a href="/.well-known/agent.json">GET /.well-known/agent.json</a>
+      <a href="/.well-known/x402.json">GET /.well-known/x402.json</a>
+      <a href="${escapeHtml(githubRepoUrl)}" target="_blank" rel="noopener">GitHub Repo ↗</a>
+    </div>
+
+    <div class="card">
+      <div class="meta-grid">
+        <div class="meta-item">
+          <div class="label">Network</div>
+          <div class="val">${escapeHtml(config.network)} (Base Mainnet)</div>
+        </div>
+        <div class="meta-item">
+          <div class="label">Asset (USDC)</div>
+          <div class="val">${escapeHtml(config.asset)}</div>
+        </div>
+        <div class="meta-item">
+          <div class="label">Pay To</div>
+          <div class="val">${escapeHtml(config.payTo)}</div>
+        </div>
+        <div class="meta-item">
+          <div class="label">Facilitator</div>
+          <div class="val">${escapeHtml(config.facilitatorUrl)}</div>
+        </div>
+      </div>
+    </div>
+
+    <h2>Paid Intelligence Endpoints</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Endpoint</th>
+            <th>Price (USDC)</th>
+            <th>Capabilities</th>
+            <th>Example Query</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows}
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Quickstart (curl + x402)</h2>
+    <div class="card">
+      <pre><code># 1. Inspect HTTP 402 payment requirements for any endpoint
+curl -i "${escapeHtml(origin)}/v1/site-audit?url=https://example.com"
+
+# 2. Retry with a signed x402 payment payload (base64 JSON)
+curl "${escapeHtml(origin)}/v1/site-audit?url=https://example.com" \\
+  -H "X-PAYMENT: &lt;base64-encoded-x402-payment&gt;"
+
+# 3. Free MCP tool discovery (Streamable HTTP JSON-RPC 2.0)
+curl -X POST "${escapeHtml(origin)}/mcp" \\
+  -H "Content-Type: application/json" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export function buildLlmsTxt(
+  origin: string,
+  config: X402Config,
+  githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
+): string {
+  const endpointLines = PAID_ENDPOINTS.map(
+    (ep) =>
+      `- ${ep.method} ${origin}${ep.path}${ep.exampleQuery}\n` +
+      `  Price: ${ep.priceUsd} USDC (${ep.maxAmountRequired} atomic units, 6 decimals)\n` +
+      `  MCP Tool: ${ep.id}\n` +
+      `  Description: ${ep.description}`,
+  ).join("\n\n");
+
+  return `# Agent Intel x402 (${origin})
+
+> Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).
+
+## Payment Configuration (x402)
+- Protocol: x402 (scheme: exact)
+- Network: ${config.network} (Base Mainnet)
+- Asset: ${config.asset} (USDC, 6 decimals)
+- PayTo: ${config.payTo}
+- Facilitator: ${config.facilitatorUrl}
+
+## How to Pay
+1. Call any paid GET endpoint (or POST /mcp with method "tools/call") without payment to receive HTTP 402 Payment Required with the JSON \`accepts\` array and \`PAYMENT-REQUIRED\` header.
+2. Sign an EIP-3009 USDC authorization for \`maxAmountRequired\` to \`payTo\` on \`${config.network}\`.
+3. Retry the exact request with header \`X-PAYMENT: <base64-json-payload>\` (or \`PAYMENT-SIGNATURE\`).
+4. Receive HTTP 200 JSON plus \`X-PAYMENT-RESPONSE\` settlement receipt header.
+
+## Free Discovery Endpoints
+- GET ${origin}/ (HTML docs; pass Accept: application/json for JSON)
+- GET ${origin}/health
+- GET ${origin}/llms.txt
+- GET ${origin}/.well-known/agent.json
+- GET ${origin}/.well-known/x402.json
+- POST ${origin}/mcp (JSON-RPC 2.0: initialize & tools/list are free; tools/call uses x402)
+
+## Paid Endpoints
+${endpointLines}
+
+## Source
+- GitHub: ${githubRepoUrl}
+`;
+}
+
+export function buildAgentJson(
+  origin: string,
+  config: X402Config,
+  githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
+): Record<string, unknown> {
+  return {
+    name: SERVICE_NAME,
+    version: SERVICE_VERSION,
+    description:
+      "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers powered by x402 USDC micropayments on Base mainnet.",
+    url: origin,
+    documentationUrl: `${origin}/llms.txt`,
+    repository: githubRepoUrl,
+    protocol: {
+      http: origin,
+      mcp: `${origin}/mcp`,
+      x402Manifest: `${origin}/.well-known/x402.json`,
+    },
+    capabilities: {
+      streaming: false,
+      mcp: true,
+      x402: true,
+    },
+    payment: {
+      protocol: "x402",
+      scheme: "exact",
+      network: config.network,
+      asset: config.asset,
+      currency: "USDC",
+      payTo: config.payTo,
+      facilitatorUrl: config.facilitatorUrl,
+    },
+    skills: PAID_ENDPOINTS.map((ep) => ({
+      id: ep.id,
+      name: ep.name,
+      description: ep.description,
+      http: {
+        method: ep.method,
+        path: ep.path,
+        url: `${origin}${ep.path}`,
+        example: `${origin}${ep.path}${ep.exampleQuery}`,
+      },
+      pricing: {
+        priceUsd: ep.priceUsd,
+        maxAmountRequired: ep.maxAmountRequired,
+        asset: config.asset,
+        network: config.network,
+        payTo: config.payTo,
+      },
+      inputSchema: ep.inputSchema,
+      outputDescription: ep.outputDescription,
+      outputSchema: ep.outputSchema,
+    })),
+  };
+}
+
+export function buildX402ManifestJson(
+  origin: string,
+  config: X402Config,
+): Record<string, unknown> {
+  return {
+    x402Version: 1,
+    service: SERVICE_NAME,
+    version: SERVICE_VERSION,
+    network: config.network,
+    asset: config.asset,
+    payTo: config.payTo,
+    facilitatorUrl: config.facilitatorUrl,
+    resources: PAID_ENDPOINTS.map((ep) => {
+      const resourceUrl = `${origin}${ep.path}`;
+      return {
+        id: ep.id,
+        name: ep.name,
+        method: ep.method,
+        path: ep.path,
+        resource: resourceUrl,
+        example: `${resourceUrl}${ep.exampleQuery}`,
+        priceUsd: ep.priceUsd,
+        maxAmountRequired: ep.maxAmountRequired,
+        description: ep.description,
+        inputSchema: ep.inputSchema,
+        outputDescription: ep.outputDescription,
+        accepts: [buildPaymentRequirements(ep, resourceUrl, config, "http")],
+      };
+    }),
+  };
+}

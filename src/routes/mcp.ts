@@ -1,0 +1,344 @@
+import {
+  DEFAULT_BASE_RPC_URL,
+  getEndpointById,
+  PAID_ENDPOINTS,
+  SERVICE_NAME,
+  SERVICE_VERSION,
+  type ToolId,
+} from "../lib/catalog";
+import type { FetchLike } from "../lib/fetch";
+import {
+  validateDomain,
+  validateEvmAddress,
+  validateGithubRepo,
+  validatePublicHttpUrl,
+  validateTokenChain,
+  ValidationError,
+} from "../lib/security";
+import {
+  buildPaymentRequiredResponse,
+  buildPaymentRequirements,
+  extractPaymentHeader,
+  settleX402Payment,
+  verifyX402Payment,
+  type RuntimeEnv,
+  type X402Config,
+} from "../lib/x402";
+import { runDnsWhois } from "../services/dnsWhois";
+import { runGithubRepoIntel, UpstreamHttpError } from "../services/githubRepoIntel";
+import { runUrlToMarkdown } from "../services/markdown";
+import { runSiteAudit } from "../services/siteAudit";
+import { runTokenCheck } from "../services/tokenCheck";
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+const MCP_PROTOCOL_VERSION = "2025-03-26";
+
+function jsonRpcResponse(
+  id: string | number | null,
+  result: unknown,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      result,
+    }),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        ...extraHeaders,
+      },
+    },
+  );
+}
+
+function jsonRpcError(
+  id: string | number | null,
+  code: number,
+  message: string,
+  httpStatus = 200,
+  data?: unknown,
+): Response {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      error: data !== undefined ? { code, message, data } : { code, message },
+    }),
+    {
+      status: httpStatus,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+      },
+    },
+  );
+}
+
+function validateToolArguments(
+  toolId: ToolId,
+  args: Record<string, unknown>,
+  requireAll: boolean,
+): void {
+  switch (toolId) {
+    case "site_audit":
+    case "url_to_markdown": {
+      const rawUrl = args.url;
+      if (rawUrl === undefined || rawUrl === null || rawUrl === "") {
+        if (requireAll) {
+          throw new ValidationError("Missing required argument `url`.", "MISSING_PARAM");
+        }
+        return;
+      }
+      if (typeof rawUrl !== "string") {
+        throw new ValidationError("Argument `url` must be a string.", "INVALID_URL");
+      }
+      validatePublicHttpUrl(rawUrl);
+      return;
+    }
+    case "dns_whois": {
+      const rawDomain = args.domain;
+      if (rawDomain === undefined || rawDomain === null || rawDomain === "") {
+        if (requireAll) {
+          throw new ValidationError("Missing required argument `domain`.", "MISSING_PARAM");
+        }
+        return;
+      }
+      if (typeof rawDomain !== "string") {
+        throw new ValidationError("Argument `domain` must be a string.", "INVALID_DOMAIN");
+      }
+      validateDomain(rawDomain);
+      return;
+    }
+    case "github_repo_intel": {
+      const rawRepo = args.repo;
+      if (rawRepo === undefined || rawRepo === null || rawRepo === "") {
+        if (requireAll) {
+          throw new ValidationError("Missing required argument `repo`.", "MISSING_PARAM");
+        }
+        return;
+      }
+      if (typeof rawRepo !== "string") {
+        throw new ValidationError("Argument `repo` must be a string.", "INVALID_REPO");
+      }
+      validateGithubRepo(rawRepo);
+      return;
+    }
+    case "token_check": {
+      const rawAddress = args.address;
+      if (rawAddress !== undefined && rawAddress !== null && rawAddress !== "") {
+        if (typeof rawAddress !== "string") {
+          throw new ValidationError("Argument `address` must be a string.", "INVALID_ADDRESS");
+        }
+        validateEvmAddress(rawAddress);
+      } else if (requireAll) {
+        throw new ValidationError("Missing required argument `address`.", "MISSING_PARAM");
+      }
+      if (args.chain !== undefined && args.chain !== null && args.chain !== "") {
+        if (typeof args.chain !== "string") {
+          throw new ValidationError("Argument `chain` must be a string.", "INVALID_CHAIN");
+        }
+        validateTokenChain(args.chain);
+      }
+      return;
+    }
+  }
+}
+
+async function executeTool(
+  toolId: ToolId,
+  args: Record<string, unknown>,
+  env: RuntimeEnv,
+  fetcher: FetchLike,
+): Promise<unknown> {
+  switch (toolId) {
+    case "site_audit":
+      return runSiteAudit(String(args.url), fetcher);
+    case "url_to_markdown":
+      return runUrlToMarkdown(String(args.url), fetcher);
+    case "dns_whois":
+      return runDnsWhois(String(args.domain), fetcher);
+    case "github_repo_intel":
+      return runGithubRepoIntel(String(args.repo), fetcher);
+    case "token_check":
+      return runTokenCheck(
+        String(args.address),
+        typeof args.chain === "string" ? args.chain : "base",
+        {
+          fetcher,
+          rpcUrl: env.BASE_RPC_URL || DEFAULT_BASE_RPC_URL,
+        },
+      );
+  }
+}
+
+export async function handleMcpRequest(
+  request: Request,
+  origin: string,
+  config: X402Config,
+  env: RuntimeEnv,
+  fetcher: FetchLike,
+): Promise<Response> {
+  let body: JsonRpcRequest;
+  try {
+    body = (await request.json()) as JsonRpcRequest;
+  } catch {
+    return jsonRpcError(null, -32700, "Parse error: invalid JSON body.", 400);
+  }
+
+  if (!body || typeof body !== "object" || body.jsonrpc !== "2.0" || !body.method) {
+    return jsonRpcError(
+      body?.id ?? null,
+      -32600,
+      "Invalid Request: expected JSON-RPC 2.0 payload with `method`.",
+      400,
+    );
+  }
+
+  const id = body.id ?? null;
+
+  if (body.method === "initialize") {
+    return jsonRpcResponse(id, {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {
+        tools: { listChanged: false },
+      },
+      serverInfo: {
+        name: SERVICE_NAME,
+        version: SERVICE_VERSION,
+      },
+      instructions:
+        "Discovery via tools/list is free. Invoking tools/call requires an x402 Base USDC payment via X-PAYMENT or PAYMENT-SIGNATURE header (calling without payment returns HTTP 402 with exact payment requirements).",
+    });
+  }
+
+  if (body.method === "notifications/initialized") {
+    return new Response(null, { status: 202 });
+  }
+
+  if (body.method === "ping") {
+    return jsonRpcResponse(id, {});
+  }
+
+  if (body.method === "tools/list") {
+    return jsonRpcResponse(id, {
+      tools: PAID_ENDPOINTS.map((ep) => ({
+        name: ep.id,
+        description: `${ep.name} (${ep.priceUsd} USDC on Base via x402) — ${ep.description}`,
+        inputSchema: ep.inputSchema,
+        _meta: {
+          x402: {
+            scheme: "exact",
+            network: config.network,
+            asset: config.asset,
+            payTo: config.payTo,
+            priceUsd: ep.priceUsd,
+            maxAmountRequired: ep.maxAmountRequired,
+            httpEndpoint: `${origin}${ep.path}`,
+          },
+        },
+      })),
+    });
+  }
+
+  if (body.method === "tools/call") {
+    const params = body.params ?? {};
+    const toolName = typeof params.name === "string" ? params.name : "";
+    const spec = getEndpointById(toolName);
+    if (!spec) {
+      return jsonRpcError(id, -32602, `Unknown tool "${toolName}".`, 400);
+    }
+
+    const rawArgs = params.arguments;
+    const args: Record<string, unknown> =
+      rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : {};
+
+    // Always reject SSRF / malformed arguments before requesting payment
+    try {
+      validateToolArguments(spec.id, args, false);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return jsonRpcError(id, -32602, err.message, 400, { code: err.code });
+      }
+      throw err;
+    }
+
+    const resourceUrl = `${origin}/mcp#tools/${spec.id}`;
+    const requirements = buildPaymentRequirements(spec, resourceUrl, config, "mcp");
+
+    if (!extractPaymentHeader(request.headers)) {
+      return buildPaymentRequiredResponse(
+        requirements,
+        `Payment Required (${spec.priceUsd} USDC on Base) to invoke MCP tool "${spec.id}".`,
+      );
+    }
+
+    const verification = await verifyX402Payment(
+      request.headers,
+      requirements,
+      config,
+      fetcher,
+    );
+    if (!verification.ok) {
+      return buildPaymentRequiredResponse(requirements, verification.error);
+    }
+
+    // Require all required arguments before executing & settling
+    try {
+      validateToolArguments(spec.id, args, true);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return jsonRpcError(id, -32602, err.message, 400, { code: err.code });
+      }
+      throw err;
+    }
+
+    let toolResult: unknown;
+    try {
+      toolResult = await executeTool(spec.id, args, env, fetcher);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        return jsonRpcError(id, -32602, err.message, 400, { code: err.code });
+      }
+      if (err instanceof UpstreamHttpError) {
+        return jsonRpcError(id, -32000, err.message, err.status);
+      }
+      const message = err instanceof Error ? err.message : "Tool execution failed";
+      return jsonRpcError(id, -32000, message, 502);
+    }
+
+    const settlement = await settleX402Payment(verification, config, fetcher);
+    if (!settlement.ok) {
+      return buildPaymentRequiredResponse(requirements, settlement.error);
+    }
+
+    return jsonRpcResponse(
+      id,
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(toolResult, null, 2),
+          },
+        ],
+        structuredContent: toolResult,
+        isError: false,
+      },
+      {
+        "X-PAYMENT-RESPONSE": settlement.paymentResponseHeader,
+        "PAYMENT-RESPONSE": settlement.paymentResponseHeader,
+      },
+    );
+  }
+
+  return jsonRpcError(id, -32601, `Method not found: ${body.method}`, 404);
+}

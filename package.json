@@ -1,0 +1,23 @@
+{
+  "name": "agent-intel-x402",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using x402 USDC on Base",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "hono": "^4.7.10"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4",
+    "wrangler": "^4.93.0"
+  }
+}
