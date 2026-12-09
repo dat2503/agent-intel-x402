@@ -1,4 +1,5 @@
 import {
+  DEFAULT_CANONICAL_ORIGIN,
   DEFAULT_GITHUB_REPO_URL,
   PAID_ENDPOINTS,
   SERVICE_NAME,
@@ -6,14 +7,39 @@ import {
 } from "../lib/catalog";
 import { buildPaymentRequirements, type X402Config } from "../lib/x402";
 
+export function resolveRequestOrigin(
+  rawUrl?: string | null,
+  fallback: string = DEFAULT_CANONICAL_ORIGIN,
+): string {
+  const candidate = rawUrl?.trim();
+  if (!candidate) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      parsed.origin &&
+      parsed.origin !== "null"
+    ) {
+      return parsed.origin.replace(/\/+$/, "");
+    }
+  } catch {
+    // Fall back to default canonical origin
+  }
+  return fallback;
+}
+
 export function buildLandingJson(
-  origin: string,
+  origin: string | undefined,
   config: X402Config,
   githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
 ): Record<string, unknown> {
+  const resolvedOrigin = resolveRequestOrigin(origin);
   return {
     service: SERVICE_NAME,
     version: SERVICE_VERSION,
+    url: resolvedOrigin,
     description:
       "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).",
     payment: {
@@ -27,11 +53,11 @@ export function buildLandingJson(
       facilitatorUrl: config.facilitatorUrl,
     },
     discovery: {
-      health: `${origin}/health`,
-      llmsTxt: `${origin}/llms.txt`,
-      agentCard: `${origin}/.well-known/agent.json`,
-      x402Manifest: `${origin}/.well-known/x402.json`,
-      mcp: `${origin}/mcp`,
+      health: `${resolvedOrigin}/health`,
+      llmsTxt: `${resolvedOrigin}/llms.txt`,
+      agentCard: `${resolvedOrigin}/.well-known/agent.json`,
+      x402Manifest: `${resolvedOrigin}/.well-known/x402.json`,
+      mcp: `${resolvedOrigin}/mcp`,
       github: githubRepoUrl,
     },
     endpoints: PAID_ENDPOINTS.map((ep) => ({
@@ -39,8 +65,8 @@ export function buildLandingJson(
       name: ep.name,
       method: ep.method,
       path: ep.path,
-      url: `${origin}${ep.path}`,
-      example: `${origin}${ep.path}${ep.exampleQuery}`,
+      url: `${resolvedOrigin}${ep.path}`,
+      example: `${resolvedOrigin}${ep.path}${ep.exampleQuery}`,
       priceUsd: ep.priceUsd,
       maxAmountRequired: ep.maxAmountRequired,
       description: ep.description,
@@ -58,10 +84,11 @@ function escapeHtml(str: string): string {
 }
 
 export function buildLandingHtml(
-  origin: string,
+  origin: string | undefined,
   config: X402Config,
   githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
 ): string {
+  const resolvedOrigin = resolveRequestOrigin(origin);
   const rows = PAID_ENDPOINTS.map(
     (ep) => `
       <tr>
@@ -79,6 +106,7 @@ export function buildLandingHtml(
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent Intel x402 — Pay-Per-Call AI Agent Intelligence API &amp; MCP Server</title>
   <meta name="description" content="Production pay-per-call AI agent intelligence API &amp; MCP server on Cloudflare Workers using x402 USDC payments on Base mainnet." />
+  <link rel="canonical" href="${escapeHtml(resolvedOrigin)}/" />
   <style>
     :root {
       color-scheme: dark;
@@ -219,14 +247,14 @@ export function buildLandingHtml(
     <h2>Quickstart (curl + x402)</h2>
     <div class="card">
       <pre><code># 1. Inspect HTTP 402 payment requirements for any endpoint
-curl -i "${escapeHtml(origin)}/v1/site-audit?url=https://example.com"
+curl -i "${escapeHtml(resolvedOrigin)}/v1/site-audit?url=https://example.com"
 
 # 2. Retry with a signed x402 payment payload (base64 JSON)
-curl "${escapeHtml(origin)}/v1/site-audit?url=https://example.com" \\
+curl "${escapeHtml(resolvedOrigin)}/v1/site-audit?url=https://example.com" \\
   -H "X-PAYMENT: &lt;base64-encoded-x402-payment&gt;"
 
 # 3. Free MCP tool discovery (Streamable HTTP JSON-RPC 2.0)
-curl -X POST "${escapeHtml(origin)}/mcp" \\
+curl -X POST "${escapeHtml(resolvedOrigin)}/mcp" \\
   -H "Content-Type: application/json" \\
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</code></pre>
     </div>
@@ -236,19 +264,20 @@ curl -X POST "${escapeHtml(origin)}/mcp" \\
 }
 
 export function buildLlmsTxt(
-  origin: string,
+  origin: string | undefined,
   config: X402Config,
   githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
 ): string {
+  const resolvedOrigin = resolveRequestOrigin(origin);
   const endpointLines = PAID_ENDPOINTS.map(
     (ep) =>
-      `- ${ep.method} ${origin}${ep.path}${ep.exampleQuery}\n` +
+      `- ${ep.method} ${resolvedOrigin}${ep.path}${ep.exampleQuery}\n` +
       `  Price: ${ep.priceUsd} USDC (${ep.maxAmountRequired} atomic units, 6 decimals)\n` +
       `  MCP Tool: ${ep.id}\n` +
       `  Description: ${ep.description}`,
   ).join("\n\n");
 
-  return `# Agent Intel x402 (${origin})
+  return `# Agent Intel x402 (${resolvedOrigin})
 
 > Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).
 
@@ -266,12 +295,12 @@ export function buildLlmsTxt(
 4. Receive HTTP 200 JSON plus \`X-PAYMENT-RESPONSE\` settlement receipt header.
 
 ## Free Discovery Endpoints
-- GET ${origin}/ (HTML docs; pass Accept: application/json for JSON)
-- GET ${origin}/health
-- GET ${origin}/llms.txt
-- GET ${origin}/.well-known/agent.json
-- GET ${origin}/.well-known/x402.json
-- POST ${origin}/mcp (JSON-RPC 2.0: initialize & tools/list are free; tools/call uses x402)
+- GET ${resolvedOrigin}/ (HTML docs; pass Accept: application/json for JSON)
+- GET ${resolvedOrigin}/health
+- GET ${resolvedOrigin}/llms.txt
+- GET ${resolvedOrigin}/.well-known/agent.json
+- GET ${resolvedOrigin}/.well-known/x402.json
+- POST ${resolvedOrigin}/mcp (JSON-RPC 2.0: initialize & tools/list are free; tools/call uses x402)
 
 ## Paid Endpoints
 ${endpointLines}
@@ -282,22 +311,23 @@ ${endpointLines}
 }
 
 export function buildAgentJson(
-  origin: string,
+  origin: string | undefined,
   config: X402Config,
   githubRepoUrl = DEFAULT_GITHUB_REPO_URL,
 ): Record<string, unknown> {
+  const resolvedOrigin = resolveRequestOrigin(origin);
   return {
     name: SERVICE_NAME,
     version: SERVICE_VERSION,
     description:
       "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers powered by x402 USDC micropayments on Base mainnet.",
-    url: origin,
-    documentationUrl: `${origin}/llms.txt`,
+    url: resolvedOrigin,
+    documentationUrl: `${resolvedOrigin}/llms.txt`,
     repository: githubRepoUrl,
     protocol: {
-      http: origin,
-      mcp: `${origin}/mcp`,
-      x402Manifest: `${origin}/.well-known/x402.json`,
+      http: resolvedOrigin,
+      mcp: `${resolvedOrigin}/mcp`,
+      x402Manifest: `${resolvedOrigin}/.well-known/x402.json`,
     },
     capabilities: {
       streaming: false,
@@ -320,8 +350,8 @@ export function buildAgentJson(
       http: {
         method: ep.method,
         path: ep.path,
-        url: `${origin}${ep.path}`,
-        example: `${origin}${ep.path}${ep.exampleQuery}`,
+        url: `${resolvedOrigin}${ep.path}`,
+        example: `${resolvedOrigin}${ep.path}${ep.exampleQuery}`,
       },
       pricing: {
         priceUsd: ep.priceUsd,
@@ -338,19 +368,21 @@ export function buildAgentJson(
 }
 
 export function buildX402ManifestJson(
-  origin: string,
+  origin: string | undefined,
   config: X402Config,
 ): Record<string, unknown> {
+  const resolvedOrigin = resolveRequestOrigin(origin);
   return {
     x402Version: 1,
     service: SERVICE_NAME,
     version: SERVICE_VERSION,
+    url: resolvedOrigin,
     network: config.network,
     asset: config.asset,
     payTo: config.payTo,
     facilitatorUrl: config.facilitatorUrl,
     resources: PAID_ENDPOINTS.map((ep) => {
-      const resourceUrl = `${origin}${ep.path}`;
+      const resourceUrl = `${resolvedOrigin}${ep.path}`;
       return {
         id: ep.id,
         name: ep.name,

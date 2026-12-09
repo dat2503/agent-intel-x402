@@ -26,6 +26,7 @@ export interface PaidEndpointSpec {
 
 export const SERVICE_NAME = "agent-intel-x402";
 export const SERVICE_VERSION = "1.0.0";
+export const DEFAULT_CANONICAL_ORIGIN = "https://api.valoire.studio";
 export const DEFAULT_PAY_TO = "0x0Eae54a6ecDb26597C6451e31A8706A55181Fbf0";
 export const DEFAULT_NETWORK = "eip155:8453";
 export const DEFAULT_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";

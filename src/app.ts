@@ -30,6 +30,7 @@ import {
   buildLandingJson,
   buildLlmsTxt,
   buildX402ManifestJson,
+  resolveRequestOrigin,
 } from "./routes/discovery";
 import { handleMcpRequest } from "./routes/mcp";
 import { runDnsWhois } from "./services/dnsWhois";
@@ -85,7 +86,7 @@ export function createApp(deps: AppDependencies = {}) {
 
   // Free discovery & health endpoints
   app.get("/", (c) => {
-    const origin = new URL(c.req.url).origin;
+    const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
     const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
     const accept = (c.req.header("accept") ?? "").toLowerCase();
@@ -107,7 +108,7 @@ export function createApp(deps: AppDependencies = {}) {
   });
 
   app.get("/llms.txt", (c) => {
-    const origin = new URL(c.req.url).origin;
+    const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
     const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
     return c.text(buildLlmsTxt(origin, config, repoUrl), 200, {
@@ -116,21 +117,21 @@ export function createApp(deps: AppDependencies = {}) {
   });
 
   app.get("/.well-known/agent.json", (c) => {
-    const origin = new URL(c.req.url).origin;
+    const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
     const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
     return c.json(buildAgentJson(origin, config, repoUrl));
   });
 
   app.get("/.well-known/x402.json", (c) => {
-    const origin = new URL(c.req.url).origin;
+    const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
     return c.json(buildX402ManifestJson(origin, config));
   });
 
   // Streamable HTTP JSON-RPC 2.0 MCP Server
   app.post("/mcp", async (c) => {
-    const origin = new URL(c.req.url).origin;
+    const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
     const res = await handleMcpRequest(c.req.raw, origin, config, c.env, fetcher);
     // Ensure CORS headers are attached on raw Response returns (e.g. 402)

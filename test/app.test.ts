@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app";
 import {
+  DEFAULT_CANONICAL_ORIGIN,
   DEFAULT_NETWORK,
   DEFAULT_PAY_TO,
   DEFAULT_USDC_ADDRESS,
 } from "../src/lib/catalog";
 import type { FetchLike } from "../src/lib/fetch";
-import type { RuntimeEnv } from "../src/lib/x402";
+import { resolveX402Config, type RuntimeEnv } from "../src/lib/x402";
+import {
+  buildAgentJson,
+  buildLandingHtml,
+  buildLandingJson,
+  buildLlmsTxt,
+  buildX402ManifestJson,
+  resolveRequestOrigin,
+} from "../src/routes/discovery";
 
 const TEST_ENV: RuntimeEnv = {
   PAY_TO: DEFAULT_PAY_TO,
@@ -440,6 +449,78 @@ describe("Free discovery & health endpoints", () => {
     ]);
     expect(listBody.result.tools[0]._meta.x402.payTo).toBe(DEFAULT_PAY_TO);
     expect(listBody.result.tools[0]._meta.x402.maxAmountRequired).toBe("10000");
+  });
+
+  it("uses dynamic request origin on both custom domain and workers.dev and falls back to https://api.valoire.studio", async () => {
+    for (const origin of [
+      "https://api.valoire.studio",
+      "https://agent-intel-x402.g63-perseus1.workers.dev",
+    ]) {
+      const htmlRes = await app.request(`${origin}/`, {}, TEST_ENV);
+      expect(htmlRes.status).toBe(200);
+      const html = await htmlRes.text();
+      expect(html).toContain(`<link rel="canonical" href="${origin}/" />`);
+      expect(html).toContain(`curl -i "${origin}/v1/site-audit?url=https://example.com"`);
+
+      const jsonRes = await app.request(
+        `${origin}/`,
+        { headers: { Accept: "application/json" } },
+        TEST_ENV,
+      );
+      const landingJson = (await jsonRes.json()) as {
+        url: string;
+        discovery: { llmsTxt: string; agentCard: string; x402Manifest: string; mcp: string };
+      };
+      expect(landingJson.url).toBe(origin);
+      expect(landingJson.discovery.llmsTxt).toBe(`${origin}/llms.txt`);
+      expect(landingJson.discovery.agentCard).toBe(`${origin}/.well-known/agent.json`);
+      expect(landingJson.discovery.x402Manifest).toBe(`${origin}/.well-known/x402.json`);
+      expect(landingJson.discovery.mcp).toBe(`${origin}/mcp`);
+
+      const llmsText = await (await app.request(`${origin}/llms.txt`, {}, TEST_ENV)).text();
+      expect(llmsText).toContain(`# Agent Intel x402 (${origin})`);
+      expect(llmsText).toContain(`GET ${origin}/v1/site-audit`);
+
+      const agentJson = (await (
+        await app.request(`${origin}/.well-known/agent.json`, {}, TEST_ENV)
+      ).json()) as { url: string; documentationUrl: string; protocol: { mcp: string } };
+      expect(agentJson.url).toBe(origin);
+      expect(agentJson.documentationUrl).toBe(`${origin}/llms.txt`);
+      expect(agentJson.protocol.mcp).toBe(`${origin}/mcp`);
+
+      const x402Json = (await (
+        await app.request(`${origin}/.well-known/x402.json`, {}, TEST_ENV)
+      ).json()) as {
+        url: string;
+        resources: Array<{ resource: string; accepts: Array<{ resource: string }> }>;
+      };
+      expect(x402Json.url).toBe(origin);
+      expect(x402Json.resources[0].resource).toBe(`${origin}/v1/site-audit`);
+      expect(x402Json.resources[0].accepts[0].resource).toBe(`${origin}/v1/site-audit`);
+    }
+
+    // Fallback to DEFAULT_CANONICAL_ORIGIN (https://api.valoire.studio) when origin is missing or invalid
+    expect(DEFAULT_CANONICAL_ORIGIN).toBe("https://api.valoire.studio");
+    expect(resolveRequestOrigin("")).toBe("https://api.valoire.studio");
+    expect(resolveRequestOrigin(undefined)).toBe("https://api.valoire.studio");
+    expect(resolveRequestOrigin("not-a-url")).toBe("https://api.valoire.studio");
+
+    const cfg = resolveX402Config(TEST_ENV);
+    expect(buildLandingHtml(undefined, cfg)).toContain(
+      '<link rel="canonical" href="https://api.valoire.studio/" />',
+    );
+    expect((buildLandingJson("", cfg) as { url: string }).url).toBe(
+      "https://api.valoire.studio",
+    );
+    expect(buildLlmsTxt(undefined, cfg)).toContain(
+      "# Agent Intel x402 (https://api.valoire.studio)",
+    );
+    expect((buildAgentJson(undefined, cfg) as { url: string }).url).toBe(
+      "https://api.valoire.studio",
+    );
+    expect((buildX402ManifestJson(undefined, cfg) as { url: string }).url).toBe(
+      "https://api.valoire.studio",
+    );
   });
 });
 

@@ -2,7 +2,7 @@
 
 Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server** running on Cloudflare Workers using the **x402** HTTP payment protocol (USDC on Base mainnet, `eip155:8453`).
 
-- **Live Deployment:** `https://agent-intel-x402.g63-perseus1.workers.dev`
+- **Live Deployment:** `https://api.valoire.studio` (fallback: `https://agent-intel-x402.g63-perseus1.workers.dev`)
 - **Network:** Base Mainnet (`eip155:8453`)
 - **Asset:** USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, 6 decimals)
 - **PayTo:** `0x0Eae54a6ecDb26597C6451e31A8706A55181Fbf0`
@@ -40,7 +40,7 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 ### 1. Discover Payment Requirements (`HTTP 402`)
 
 ```bash
-curl -i "https://agent-intel-x402.g63-perseus1.workers.dev/v1/site-audit?url=https://example.com"
+curl -i "https://api.valoire.studio/v1/site-audit?url=https://example.com"
 ```
 
 Unpaid requests return `HTTP 402 Payment Required` with both a JSON `accepts` array (including `extra.bazaar` metadata for CDP Bazaar / x402scan) and a base64-encoded `PAYMENT-REQUIRED` header.
@@ -50,7 +50,7 @@ Unpaid requests return `HTTP 402 Payment Required` with both a JSON `accepts` ar
 Sign an EIP-3009 Base USDC authorization matching the `accepts[0]` requirements and pass the base64-encoded JSON payload in `X-PAYMENT` (or `PAYMENT-SIGNATURE`):
 
 ```bash
-curl "https://agent-intel-x402.g63-perseus1.workers.dev/v1/site-audit?url=https://example.com" \
+curl "https://api.valoire.studio/v1/site-audit?url=https://example.com" \
   -H "X-PAYMENT: <base64-encoded-x402-payment-payload>"
 ```
 
@@ -61,7 +61,7 @@ On success, the Worker verifies via `${FACILITATOR_URL}/verify`, executes the in
 Free tool discovery:
 
 ```bash
-curl -X POST "https://agent-intel-x402.g63-perseus1.workers.dev/mcp" \
+curl -X POST "https://api.valoire.studio/mcp" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
@@ -69,7 +69,7 @@ curl -X POST "https://agent-intel-x402.g63-perseus1.workers.dev/mcp" \
 Calling a tool (returns `HTTP 402` if `X-PAYMENT` / `PAYMENT-SIGNATURE` is omitted):
 
 ```bash
-curl -X POST "https://agent-intel-x402.g63-perseus1.workers.dev/mcp" \
+curl -X POST "https://api.valoire.studio/mcp" \
   -H "Content-Type: application/json" \
   -H "X-PAYMENT: <base64-encoded-x402-payment-payload>" \
   -d '{
