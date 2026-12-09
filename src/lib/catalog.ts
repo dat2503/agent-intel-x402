@@ -34,6 +34,10 @@ export const DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator";
 export const DEFAULT_BASE_RPC_URL = "https://mainnet.base.org";
 export const DEFAULT_GITHUB_REPO_URL =
   "https://github.com/dat2503/agent-intel-x402";
+export const DEFAULT_GLAMA_CONNECTOR_URL =
+  "https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402";
+export const DEFAULT_GLAMA_BADGE_URL =
+  "https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402/badges/score.svg";
 
 export const PAID_ENDPOINTS: readonly PaidEndpointSpec[] = [
   {

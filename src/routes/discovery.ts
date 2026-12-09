@@ -1,6 +1,8 @@
 import {
   DEFAULT_CANONICAL_ORIGIN,
   DEFAULT_GITHUB_REPO_URL,
+  DEFAULT_GLAMA_BADGE_URL,
+  DEFAULT_GLAMA_CONNECTOR_URL,
   PAID_ENDPOINTS,
   SERVICE_NAME,
   SERVICE_VERSION,
@@ -59,6 +61,7 @@ export function buildLandingJson(
       x402Manifest: `${resolvedOrigin}/.well-known/x402.json`,
       mcp: `${resolvedOrigin}/mcp`,
       github: githubRepoUrl,
+      glama: DEFAULT_GLAMA_CONNECTOR_URL,
     },
     endpoints: PAID_ENDPOINTS.map((ep) => ({
       id: ep.id,
@@ -128,6 +131,13 @@ export function buildLandingHtml(
       padding: 2rem 1rem 4rem;
     }
     .container { max-width: 1020px; margin: 0 auto; }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+    }
     .badge {
       display: inline-block;
       padding: 0.25rem 0.65rem;
@@ -137,7 +147,16 @@ export function buildLandingHtml(
       background: rgba(52, 211, 153, 0.14);
       color: var(--green);
       border: 1px solid rgba(52, 211, 153, 0.35);
-      margin-bottom: 0.75rem;
+    }
+    .glama-badge {
+      display: inline-flex;
+      align-items: center;
+      line-height: 0;
+    }
+    .glama-badge img {
+      display: block;
+      height: 24px;
+      width: auto;
     }
     h1 { font-size: 2.1rem; margin: 0 0 0.5rem; letter-spacing: -0.02em; }
     h2 { font-size: 1.25rem; margin: 2rem 0 0.75rem; }
@@ -191,7 +210,12 @@ export function buildLandingHtml(
 </head>
 <body>
   <div class="container">
-    <span class="badge">LIVE • x402 USDC on Base Mainnet (${escapeHtml(config.network)})</span>
+    <div class="badges">
+      <span class="badge">LIVE • x402 USDC on Base Mainnet (${escapeHtml(config.network)})</span>
+      <a class="glama-badge" href="${escapeHtml(DEFAULT_GLAMA_CONNECTOR_URL)}" target="_blank" rel="noopener">
+        <img src="${escapeHtml(DEFAULT_GLAMA_BADGE_URL)}" alt="Agent Intel x402 Glama MCP Connector Score" width="110" height="20" />
+      </a>
+    </div>
     <h1>Agent Intel x402</h1>
     <p class="lead">
       Pay-per-call AI agent intelligence API &amp; Streamable HTTP MCP server running on Cloudflare Workers.
@@ -204,6 +228,7 @@ export function buildLandingHtml(
       <a href="/.well-known/agent.json">GET /.well-known/agent.json</a>
       <a href="/.well-known/x402.json">GET /.well-known/x402.json</a>
       <a href="${escapeHtml(githubRepoUrl)}" target="_blank" rel="noopener">GitHub Repo ↗</a>
+      <a href="${escapeHtml(DEFAULT_GLAMA_CONNECTOR_URL)}">Glama MCP Connector</a>
     </div>
 
     <div class="card">

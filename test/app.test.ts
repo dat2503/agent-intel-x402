@@ -336,6 +336,12 @@ describe("Free discovery & health endpoints", () => {
     expect(html).toContain("/.well-known/agent.json");
     expect(html).toContain("/.well-known/x402.json");
     expect(html).toContain("https://github.com/dat2503/agent-intel-x402");
+    expect(html).toContain(
+      '<a href="https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402">Glama MCP Connector</a>',
+    );
+    expect(html).toContain(
+      "https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402/badges/score.svg",
+    );
 
     const jsonRes = await app.request(
       "https://agent-intel.workers.dev/",
