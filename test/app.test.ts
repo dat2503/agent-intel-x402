@@ -13,6 +13,8 @@ import {
   buildLandingHtml,
   buildLandingJson,
   buildLlmsTxt,
+  buildOpenApiJson,
+  buildWellKnownX402Json,
   buildX402ManifestJson,
   resolveRequestOrigin,
 } from "../src/routes/discovery";
@@ -381,8 +383,126 @@ describe("Free discovery & health endpoints", () => {
     expect(text).toContain("/v1/dns-whois");
     expect(text).toContain("/v1/github-repo-intel");
     expect(text).toContain("/v1/token-check");
+    expect(text).toContain("/openapi.json");
+    expect(text).toContain("/.well-known/x402");
     expect(text).toContain(DEFAULT_PAY_TO);
     expect(text).toContain("eip155:8453");
+  });
+
+  it("GET /openapi.json returns OpenAPI 3.1.0 with x-payment-info, responses, and query params", async () => {
+    const res = await app.request(
+      "https://api.valoire.studio/openapi.json",
+      {},
+      TEST_ENV,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    const spec = (await res.json()) as {
+      openapi: string;
+      info: { title: string; version: string };
+      servers: Array<{ url: string }>;
+      paths: Record<
+        string,
+        {
+          get: {
+            "x-payment-info"?: {
+              protocols: string[];
+              price: { mode: string; currency: string; amount: string };
+            };
+            parameters?: Array<{
+              name: string;
+              in: string;
+              required: boolean;
+              schema: Record<string, unknown>;
+            }>;
+            responses: Record<string, unknown>;
+          };
+        }
+      >;
+    };
+
+    expect(spec.openapi).toBe("3.1.0");
+    expect(spec.info.title).toBeTruthy();
+    expect(spec.info.version).toBe("1.0.0");
+    expect(spec.servers).toEqual([{ url: "https://api.valoire.studio" }]);
+
+    expect(spec.paths["/health"]?.get?.responses["200"]).toBeDefined();
+
+    const expectedPaid: Array<{
+      path: string;
+      amount: string;
+      requiredParam: string;
+    }> = [
+      { path: "/v1/site-audit", amount: "0.01", requiredParam: "url" },
+      { path: "/v1/markdown", amount: "0.005", requiredParam: "url" },
+      { path: "/v1/dns-whois", amount: "0.005", requiredParam: "domain" },
+      { path: "/v1/github-repo-intel", amount: "0.01", requiredParam: "repo" },
+      { path: "/v1/token-check", amount: "0.01", requiredParam: "address" },
+    ];
+
+    for (const ep of expectedPaid) {
+      const op = spec.paths[ep.path]?.get;
+      expect(op).toBeDefined();
+      expect(op["x-payment-info"]).toEqual({
+        protocols: ["x402"],
+        price: {
+          mode: "fixed",
+          currency: "USD",
+          amount: ep.amount,
+        },
+      });
+      expect(op.responses["200"]).toBeDefined();
+      expect(op.responses["402"]).toBeDefined();
+      const param = op.parameters?.find((p) => p.name === ep.requiredParam);
+      expect(param).toBeDefined();
+      expect(param?.in).toBe("query");
+      expect(param?.required).toBe(true);
+    }
+
+    const chainParam = spec.paths["/v1/token-check"].get.parameters?.find(
+      (p) => p.name === "chain",
+    );
+    expect(chainParam).toBeDefined();
+    expect(chainParam?.in).toBe("query");
+    expect(chainParam?.required).toBe(false);
+    expect(chainParam?.schema.enum).toEqual(["base"]);
+  });
+
+  it("GET /.well-known/x402 returns x402scan fan-out JSON and 404 lists new discovery endpoints", async () => {
+    const res = await app.request(
+      "https://api.valoire.studio/.well-known/x402",
+      {},
+      TEST_ENV,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    const body = (await res.json()) as {
+      version: number;
+      resources: string[];
+      instructions: string;
+    };
+    expect(body.version).toBe(1);
+    expect(body.resources).toEqual([
+      "https://api.valoire.studio/v1/site-audit",
+      "https://api.valoire.studio/v1/markdown",
+      "https://api.valoire.studio/v1/dns-whois",
+      "https://api.valoire.studio/v1/github-repo-intel",
+      "https://api.valoire.studio/v1/token-check",
+    ]);
+    expect(typeof body.instructions).toBe("string");
+    expect(body.instructions.length).toBeGreaterThan(20);
+    expect(body.instructions).toContain("https://api.valoire.studio/openapi.json");
+
+    const notFoundRes = await app.request(
+      "https://api.valoire.studio/nonexistent-route",
+      {},
+      TEST_ENV,
+    );
+    expect(notFoundRes.status).toBe(404);
+    const notFoundBody = (await notFoundRes.json()) as { discovery: string[] };
+    expect(notFoundBody.discovery).toContain("/openapi.json");
+    expect(notFoundBody.discovery).toContain("/.well-known/x402");
+    expect(notFoundBody.discovery).toContain("/.well-known/x402.json");
   });
 
   it("GET /.well-known/agent.json and /.well-known/x402.json expose all 5 paid routes", async () => {
@@ -527,6 +647,12 @@ describe("Free discovery & health endpoints", () => {
     expect((buildX402ManifestJson(undefined, cfg) as { url: string }).url).toBe(
       "https://api.valoire.studio",
     );
+    expect(
+      (buildOpenApiJson(undefined, cfg) as { servers: Array<{ url: string }> }).servers,
+    ).toEqual([{ url: "https://api.valoire.studio" }]);
+    expect(
+      (buildWellKnownX402Json(undefined, cfg) as { resources: string[] }).resources[0],
+    ).toBe("https://api.valoire.studio/v1/site-audit");
   });
 });
 

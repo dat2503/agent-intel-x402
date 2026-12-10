@@ -29,6 +29,8 @@ import {
   buildLandingHtml,
   buildLandingJson,
   buildLlmsTxt,
+  buildOpenApiJson,
+  buildWellKnownX402Json,
   buildX402ManifestJson,
   resolveRequestOrigin,
 } from "./routes/discovery";
@@ -107,6 +109,12 @@ export function createApp(deps: AppDependencies = {}) {
     });
   });
 
+  app.get("/openapi.json", (c) => {
+    const origin = resolveRequestOrigin(c.req.url);
+    const config = resolveX402Config(c.env);
+    return c.json(buildOpenApiJson(origin, config));
+  });
+
   app.get("/llms.txt", (c) => {
     const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
@@ -121,6 +129,12 @@ export function createApp(deps: AppDependencies = {}) {
     const config = resolveX402Config(c.env);
     const repoUrl = c.env.GITHUB_REPO_URL || DEFAULT_GITHUB_REPO_URL;
     return c.json(buildAgentJson(origin, config, repoUrl));
+  });
+
+  app.get("/.well-known/x402", (c) => {
+    const origin = resolveRequestOrigin(c.req.url);
+    const config = resolveX402Config(c.env);
+    return c.json(buildWellKnownX402Json(origin, config));
   });
 
   app.get("/.well-known/x402.json", (c) => {
@@ -348,7 +362,16 @@ export function createApp(deps: AppDependencies = {}) {
       {
         error: "Not Found",
         service: SERVICE_NAME,
-        discovery: ["/", "/health", "/llms.txt", "/.well-known/agent.json", "/.well-known/x402.json", "/mcp"],
+        discovery: [
+          "/",
+          "/health",
+          "/openapi.json",
+          "/llms.txt",
+          "/.well-known/agent.json",
+          "/.well-known/x402",
+          "/.well-known/x402.json",
+          "/mcp",
+        ],
       },
       404,
     );

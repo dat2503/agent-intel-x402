@@ -56,8 +56,10 @@ export function buildLandingJson(
     },
     discovery: {
       health: `${resolvedOrigin}/health`,
+      openapi: `${resolvedOrigin}/openapi.json`,
       llmsTxt: `${resolvedOrigin}/llms.txt`,
       agentCard: `${resolvedOrigin}/.well-known/agent.json`,
+      x402Discovery: `${resolvedOrigin}/.well-known/x402`,
       x402Manifest: `${resolvedOrigin}/.well-known/x402.json`,
       mcp: `${resolvedOrigin}/mcp`,
       github: githubRepoUrl,
@@ -224,8 +226,10 @@ export function buildLandingHtml(
 
     <div class="links">
       <a href="/health">GET /health</a>
+      <a href="/openapi.json">GET /openapi.json</a>
       <a href="/llms.txt">GET /llms.txt</a>
       <a href="/.well-known/agent.json">GET /.well-known/agent.json</a>
+      <a href="/.well-known/x402">GET /.well-known/x402</a>
       <a href="/.well-known/x402.json">GET /.well-known/x402.json</a>
       <a href="${escapeHtml(githubRepoUrl)}" target="_blank" rel="noopener">GitHub Repo ↗</a>
       <a href="${escapeHtml(DEFAULT_GLAMA_CONNECTOR_URL)}">Glama MCP Connector</a>
@@ -322,8 +326,10 @@ export function buildLlmsTxt(
 ## Free Discovery Endpoints
 - GET ${resolvedOrigin}/ (HTML docs; pass Accept: application/json for JSON)
 - GET ${resolvedOrigin}/health
+- GET ${resolvedOrigin}/openapi.json
 - GET ${resolvedOrigin}/llms.txt
 - GET ${resolvedOrigin}/.well-known/agent.json
+- GET ${resolvedOrigin}/.well-known/x402
 - GET ${resolvedOrigin}/.well-known/x402.json
 - POST ${resolvedOrigin}/mcp (JSON-RPC 2.0: initialize & tools/list are free; tools/call uses x402)
 
@@ -423,5 +429,131 @@ export function buildX402ManifestJson(
         accepts: [buildPaymentRequirements(ep, resourceUrl, config, "http")],
       };
     }),
+  };
+}
+
+function parseUsdAmount(priceUsd: string): string {
+  return priceUsd.replace(/^\$/, "").trim();
+}
+
+export function buildOpenApiJson(
+  origin: string | undefined,
+  config: X402Config,
+): Record<string, unknown> {
+  const resolvedOrigin = resolveRequestOrigin(origin);
+  const paths: Record<string, unknown> = {
+    "/health": {
+      get: {
+        operationId: "health",
+        summary: "Service Health Check",
+        description: "Returns service status and x402 payment configuration.",
+        responses: {
+          "200": {
+            description: "Service health metadata.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "string", example: "ok" },
+                    service: { type: "string", example: SERVICE_NAME },
+                    network: { type: "string", example: config.network },
+                    payTo: { type: "string", example: config.payTo },
+                  },
+                  required: ["status", "service", "network", "payTo"],
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+
+  for (const ep of PAID_ENDPOINTS) {
+    const parameters = Object.entries(ep.inputSchema.properties).map(
+      ([paramName, propSchema]) => {
+        const { description, ...schemaRest } = propSchema;
+        return {
+          name: paramName,
+          in: "query",
+          required: ep.inputSchema.required.includes(paramName),
+          ...(typeof description === "string" ? { description } : {}),
+          schema: schemaRest,
+        };
+      },
+    );
+
+    paths[ep.path] = {
+      get: {
+        operationId: ep.id,
+        summary: ep.name,
+        description: ep.description,
+        "x-payment-info": {
+          protocols: ["x402"],
+          price: {
+            mode: "fixed",
+            currency: "USD",
+            amount: parseUsdAmount(ep.priceUsd),
+          },
+        },
+        parameters,
+        responses: {
+          "200": {
+            description: ep.outputDescription,
+            content: {
+              "application/json": {
+                schema: ep.outputSchema,
+              },
+            },
+          },
+          "402": {
+            description: `Payment Required (${ep.priceUsd} USDC on Base mainnet via x402).`,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    x402Version: { type: "integer", example: 1 },
+                    error: { type: "string" },
+                    accepts: {
+                      type: "array",
+                      items: { type: "object" },
+                    },
+                  },
+                  required: ["x402Version", "accepts"],
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Agent Intel x402 API",
+      version: SERVICE_VERSION,
+      description:
+        "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).",
+    },
+    servers: [{ url: resolvedOrigin }],
+    paths,
+  };
+}
+
+export function buildWellKnownX402Json(
+  origin: string | undefined,
+  config: X402Config,
+): Record<string, unknown> {
+  const resolvedOrigin = resolveRequestOrigin(origin);
+  return {
+    version: 1,
+    resources: PAID_ENDPOINTS.map((ep) => `${resolvedOrigin}${ep.path}`),
+    instructions:
+      `Pay-per-call AI agent intelligence API powered by x402 (USDC on Base mainnet ${config.network}, payTo ${config.payTo}). ` +
+      `Call any resource URL without payment to receive HTTP 402 Payment Required with x402 payment requirements, or inspect ${resolvedOrigin}/openapi.json for OpenAPI 3.1.0 schemas and pricing.`,
   };
 }
