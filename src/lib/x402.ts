@@ -201,7 +201,31 @@ export function buildPaymentRequiredResponse(
     accepts: [requirements],
   };
 
-  const encodedHeader = encodeBase64Utf8(JSON.stringify(body));
+  // Keep the PAYMENT-REQUIRED header compact (well under 4 KB) to avoid proxy/client
+  // header overflow while keeping full outputSchema and Bazaar metadata in the 402 JSON body.
+  const compactRequirements = {
+    scheme: requirements.scheme,
+    network: requirements.network,
+    maxAmountRequired: requirements.maxAmountRequired,
+    resource: requirements.resource,
+    description: requirements.description,
+    mimeType: requirements.mimeType,
+    payTo: requirements.payTo,
+    maxTimeoutSeconds: requirements.maxTimeoutSeconds,
+    asset: requirements.asset,
+    extra: {
+      name: requirements.extra.name,
+      version: requirements.extra.version,
+    },
+  };
+
+  const encodedHeader = encodeBase64Utf8(
+    JSON.stringify({
+      x402Version: 1,
+      error: errorMessage,
+      accepts: [compactRequirements],
+    }),
+  );
 
   return new Response(JSON.stringify(body, null, 2), {
     status: 402,

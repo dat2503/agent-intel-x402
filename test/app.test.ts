@@ -399,12 +399,19 @@ describe("Free discovery & health endpoints", () => {
     expect(res.headers.get("content-type")).toContain("application/json");
     const spec = (await res.json()) as {
       openapi: string;
-      info: { title: string; version: string };
+      info: {
+        title: string;
+        version: string;
+        contact?: { url?: string };
+        "x-guidance"?: string;
+      };
       servers: Array<{ url: string }>;
+      security?: Array<Record<string, string[]>>;
       paths: Record<
         string,
         {
           get: {
+            security?: Array<Record<string, string[]>>;
             "x-payment-info"?: {
               protocols: string[];
               price: { mode: string; currency: string; amount: string };
@@ -424,9 +431,13 @@ describe("Free discovery & health endpoints", () => {
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.info.title).toBeTruthy();
     expect(spec.info.version).toBe("1.0.0");
+    expect(spec.info.contact?.url).toBe("https://github.com/dat2503/agent-intel-x402");
+    expect(spec.info["x-guidance"]).toContain("x402");
     expect(spec.servers).toEqual([{ url: "https://api.valoire.studio" }]);
+    expect(spec.security).toEqual([]);
 
     expect(spec.paths["/health"]?.get?.responses["200"]).toBeDefined();
+    expect(spec.paths["/health"]?.get?.security).toEqual([]);
 
     const expectedPaid: Array<{
       path: string;
@@ -443,6 +454,7 @@ describe("Free discovery & health endpoints", () => {
     for (const ep of expectedPaid) {
       const op = spec.paths[ep.path]?.get;
       expect(op).toBeDefined();
+      expect(op.security).toEqual([]);
       expect(op["x-payment-info"]).toEqual({
         protocols: ["x402"],
         price: {
@@ -680,7 +692,24 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       );
       expect(res.status).toBe(402);
       expect(res.headers.get("access-control-allow-origin")).toBe("*");
-      expect(res.headers.get("payment-required")).toBeTruthy();
+      const paymentRequiredHeader = res.headers.get("payment-required");
+      expect(paymentRequiredHeader).toBeTruthy();
+      expect(paymentRequiredHeader!.length).toBeLessThan(2048);
+
+      const decodedHeader = JSON.parse(atob(paymentRequiredHeader!)) as {
+        x402Version: number;
+        accepts: Array<{
+          maxAmountRequired: string;
+          payTo: string;
+          outputSchema?: unknown;
+          extra: { name: string; version: string; bazaar?: unknown };
+        }>;
+      };
+      expect(decodedHeader.x402Version).toBe(1);
+      expect(decodedHeader.accepts[0].maxAmountRequired).toBe(route.expectedAmount);
+      expect(decodedHeader.accepts[0].payTo).toBe(DEFAULT_PAY_TO);
+      expect(decodedHeader.accepts[0].outputSchema).toBeUndefined();
+      expect(decodedHeader.accepts[0].extra.bazaar).toBeUndefined();
 
       const body = (await res.json()) as {
         x402Version: number;
@@ -710,6 +739,42 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       expect(accept.extra.bazaar.output).toBeDefined();
     });
   }
+
+  it("returns HTTP 402 with compact PAYMENT-REQUIRED header on bare GET and synthetic probes for all 5 paid routes", async () => {
+    const bareAndSyntheticRoutes: Array<{ path: string; expectedAmount: string }> = [
+      { path: "/v1/site-audit", expectedAmount: "10000" },
+      { path: "/v1/markdown", expectedAmount: "5000" },
+      { path: "/v1/dns-whois", expectedAmount: "5000" },
+      { path: "/v1/github-repo-intel", expectedAmount: "10000" },
+      { path: "/v1/token-check", expectedAmount: "10000" },
+      { path: "/v1/dns-whois?domain=string", expectedAmount: "5000" },
+      { path: "/v1/github-repo-intel?repo=string", expectedAmount: "10000" },
+      { path: "/v1/token-check?address=string", expectedAmount: "10000" },
+    ];
+
+    for (const route of bareAndSyntheticRoutes) {
+      const res = await app.request(
+        `https://api.valoire.studio${route.path}`,
+        {},
+        TEST_ENV,
+      );
+      expect(res.status).toBe(402);
+      const prHeader = res.headers.get("payment-required");
+      expect(prHeader).toBeTruthy();
+      expect(prHeader!.length).toBeLessThan(2048);
+
+      const body = (await res.json()) as {
+        x402Version: number;
+        accepts: Array<{
+          maxAmountRequired: string;
+          extra: { bazaar: { discoverable: boolean } };
+        }>;
+      };
+      expect(body.x402Version).toBe(1);
+      expect(body.accepts[0].maxAmountRequired).toBe(route.expectedAmount);
+      expect(body.accepts[0].extra.bazaar.discoverable).toBe(true);
+    }
+  });
 
   it("POST /mcp tools/call returns HTTP 402 when unpaid", async () => {
     const res = await app.request(
@@ -943,14 +1008,17 @@ describe("SSRF & input validation guards", () => {
 
   for (const badUrl of blockedUrls) {
     it(`rejects blocked/invalid URL: ${badUrl}`, async () => {
-      const res = await app.request(
+      const { fetcher: guardFetcher, calls } = createMockFetcher();
+      const guardApp = createApp({ fetcher: guardFetcher });
+      const res = await guardApp.request(
         `https://agent-intel.workers.dev/v1/site-audit?url=${encodeURIComponent(badUrl)}`,
-        {},
+        { headers: { "X-PAYMENT": makeValidPaymentHeader() } },
         TEST_ENV,
       );
       expect(res.status).toBe(400);
       const body = (await res.json()) as { error: string; code: string };
       expect(["SSRF_BLOCKED", "INVALID_URL"]).toContain(body.code);
+      expect(calls).toHaveLength(0);
     });
   }
 
@@ -966,11 +1034,13 @@ describe("SSRF & input validation guards", () => {
   });
 
   it("rejects invalid domains, GitHub repos, EVM addresses, and unsupported chains", async () => {
+    const paymentHeaders = { "X-PAYMENT": makeValidPaymentHeader() };
+
     const badDomains = ["localhost", "127.0.0.1", "https://example.com", "bad..com"];
     for (const d of badDomains) {
       const res = await app.request(
         `https://agent-intel.workers.dev/v1/dns-whois?domain=${encodeURIComponent(d)}`,
-        {},
+        { headers: paymentHeaders },
         TEST_ENV,
       );
       expect(res.status).toBe(400);
@@ -980,7 +1050,7 @@ describe("SSRF & input validation guards", () => {
     for (const r of badRepos) {
       const res = await app.request(
         `https://agent-intel.workers.dev/v1/github-repo-intel?repo=${encodeURIComponent(r)}`,
-        {},
+        { headers: paymentHeaders },
         TEST_ENV,
       );
       expect(res.status).toBe(400);
@@ -988,14 +1058,14 @@ describe("SSRF & input validation guards", () => {
 
     const badAddr = await app.request(
       "https://agent-intel.workers.dev/v1/token-check?address=0x12345&chain=base",
-      {},
+      { headers: paymentHeaders },
       TEST_ENV,
     );
     expect(badAddr.status).toBe(400);
 
     const badChain = await app.request(
       `https://agent-intel.workers.dev/v1/token-check?address=${DEFAULT_USDC_ADDRESS}&chain=solana`,
-      {},
+      { headers: paymentHeaders },
       TEST_ENV,
     );
     expect(badChain.status).toBe(400);

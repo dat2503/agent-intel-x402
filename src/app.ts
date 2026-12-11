@@ -160,7 +160,7 @@ export function createApp(deps: AppDependencies = {}) {
     });
   });
 
-  // Helper to wrap paid GET routes with validation + x402 verify -> execute -> settle
+  // Helper to wrap paid GET routes with x402 payment gating first, then input validation -> verify -> execute -> settle
   async function handlePaidGet<T>(
     c: Context<{ Bindings: RuntimeEnv }>,
     path: string,
@@ -173,7 +173,19 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json({ error: "Unknown paid endpoint" }, 500);
     }
 
-    // Reject SSRF or malformed query inputs immediately without requesting/charging payment
+    const config = resolveX402Config(c.env);
+    const requirements = buildPaymentRequirements(spec, c.req.url, config, "http");
+
+    // Always return HTTP 402 Payment Required when no payment header is present,
+    // even if query params are omitted or synthetic (e.g. x402scan discovery probes).
+    if (!extractPaymentHeader(c.req.raw.headers)) {
+      return buildPaymentRequiredResponse(
+        requirements,
+        `Payment Required (${spec.priceUsd} USDC on Base) for ${spec.path}.`,
+      );
+    }
+
+    // Reject SSRF or malformed query inputs before verifying/settling payment
     try {
       validateProvided();
     } catch (err) {
@@ -181,16 +193,6 @@ export function createApp(deps: AppDependencies = {}) {
         return c.json({ error: err.message, code: err.code }, 400);
       }
       throw err;
-    }
-
-    const config = resolveX402Config(c.env);
-    const requirements = buildPaymentRequirements(spec, c.req.url, config, "http");
-
-    if (!extractPaymentHeader(c.req.raw.headers)) {
-      return buildPaymentRequiredResponse(
-        requirements,
-        `Payment Required (${spec.priceUsd} USDC on Base) for ${spec.path}.`,
-      );
     }
 
     const verification = await verifyX402Payment(

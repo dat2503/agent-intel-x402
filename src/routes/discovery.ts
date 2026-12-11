@@ -447,6 +447,7 @@ export function buildOpenApiJson(
         operationId: "health",
         summary: "Service Health Check",
         description: "Returns service status and x402 payment configuration.",
+        security: [],
         responses: {
           "200": {
             description: "Service health metadata.",
@@ -489,6 +490,7 @@ export function buildOpenApiJson(
         operationId: ep.id,
         summary: ep.name,
         description: ep.description,
+        security: [],
         "x-payment-info": {
           protocols: ["x402"],
           price: {
@@ -538,8 +540,16 @@ export function buildOpenApiJson(
       version: SERVICE_VERSION,
       description:
         "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).",
+      contact: {
+        name: "Agent Intel x402",
+        url: DEFAULT_GITHUB_REPO_URL,
+      },
+      "x-guidance":
+        `All /v1/* endpoints require x402 Base USDC payment (${config.network}, payTo ${config.payTo}). ` +
+        `Call any paid endpoint without payment to receive HTTP 402 with payment requirements, then retry with a signed X-PAYMENT or PAYMENT-SIGNATURE header. No API key is required.`,
     },
     servers: [{ url: resolvedOrigin }],
+    security: [],
     paths,
   };
 }
