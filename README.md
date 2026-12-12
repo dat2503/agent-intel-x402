@@ -1,10 +1,11 @@
 # Agent Intel x402
 
-[![Glama MCP Connector Score](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402/badges/score.svg)](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402)
+[![dat2503/agent-intel-x402 MCP server](https://glama.ai/mcp/servers/dat2503/agent-intel-x402/badges/score.svg)](https://glama.ai/mcp/servers/dat2503/agent-intel-x402) [![Glama MCP Connector Score](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402/badges/score.svg)](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402)
 
 Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server** running on Cloudflare Workers using the **x402** HTTP payment protocol (USDC on Base mainnet, `eip155:8453`).
 
 - **Live Deployment:** `https://api.valoire.studio` (fallback: `https://agent-intel-x402.g63-perseus1.workers.dev`)
+- **Glama MCP Server:** [dat2503/agent-intel-x402 on Glama](https://glama.ai/mcp/servers/dat2503/agent-intel-x402) (browse tools, quality score, and test online via [MCP Inspector](https://glama.ai/mcp/inspector))
 - **Glama MCP Connector:** [Glama MCP Connector](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402)
 - **Network:** Base Mainnet (`eip155:8453`)
 - **Asset:** USDC (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, 6 decimals)
