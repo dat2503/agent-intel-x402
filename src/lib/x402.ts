@@ -108,6 +108,7 @@ export function buildPaymentRequirements(
   resourceUrl: string,
   config: X402Config,
   transport: "http" | "mcp" = "http",
+  httpMethod: "GET" | "POST" = "GET",
 ): PaymentRequirements {
   return {
     scheme: "exact",
@@ -121,7 +122,7 @@ export function buildPaymentRequirements(
     asset: config.asset,
     outputSchema: {
       input:
-        transport === "http"
+        transport === "http" && httpMethod === "GET"
           ? {
               type: "http",
               method: "GET",

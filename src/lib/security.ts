@@ -418,3 +418,46 @@ export function validateTokenChain(rawChain: string | undefined): "base" {
   }
   return "base";
 }
+
+export function validateTxHash(rawTx: string): string {
+  const trimmed = rawTx.trim();
+  if (!/^0x[0-9a-fA-F]{64}$/.test(trimmed)) {
+    throw new ValidationError(
+      "Query parameter `tx` must be a valid 32-byte hex transaction hash (0x + 64 hex chars).",
+      "INVALID_TX_HASH",
+    );
+  }
+  return trimmed.toLowerCase();
+}
+
+export function validateNonNegativeNumber(
+  raw: string | number,
+  paramName: string,
+): number {
+  const parsed = typeof raw === "number" ? raw : Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new ValidationError(
+      `Parameter \`${paramName}\` must be a finite non-negative number.`,
+      "INVALID_NUMBER",
+    );
+  }
+  return parsed;
+}
+
+export const MAX_PROMPT_GUARD_CHARS = 100_000;
+
+export function validatePromptText(rawText: string): string {
+  if (rawText.length === 0) {
+    throw new ValidationError(
+      "Parameter `text` must be a non-empty string.",
+      "MISSING_PARAM",
+    );
+  }
+  if (rawText.length > MAX_PROMPT_GUARD_CHARS) {
+    throw new ValidationError(
+      `Parameter \`text\` exceeds maximum length of ${MAX_PROMPT_GUARD_CHARS} characters.`,
+      "TEXT_TOO_LONG",
+    );
+  }
+  return rawText;
+}

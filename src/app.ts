@@ -11,8 +11,11 @@ import {
   validateDomain,
   validateEvmAddress,
   validateGithubRepo,
+  validateNonNegativeNumber,
+  validatePromptText,
   validatePublicHttpUrl,
   validateTokenChain,
+  validateTxHash,
   ValidationError,
 } from "./lib/security";
 import {
@@ -38,8 +41,11 @@ import { handleMcpRequest } from "./routes/mcp";
 import { runDnsWhois } from "./services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "./services/githubRepoIntel";
 import { runUrlToMarkdown } from "./services/markdown";
+import { runPromptGuard } from "./services/promptGuard";
 import { runSiteAudit } from "./services/siteAudit";
 import { runTokenCheck } from "./services/tokenCheck";
+import { runTxReceiptCheck } from "./services/txReceipt";
+import { runX402Preflight } from "./services/x402Preflight";
 
 export interface AppDependencies {
   fetcher?: FetchLike;
@@ -160,13 +166,14 @@ export function createApp(deps: AppDependencies = {}) {
     });
   });
 
-  // Helper to wrap paid GET routes with x402 payment gating first, then input validation -> verify -> execute -> settle
-  async function handlePaidGet<T>(
+  // Helper to wrap paid routes with x402 payment gating first, then input validation -> verify -> execute -> settle
+  async function handlePaidRoute<T>(
     c: Context<{ Bindings: RuntimeEnv }>,
     path: string,
-    validateProvided: () => void,
-    validateRequired: () => void,
-    execute: () => Promise<T>,
+    validateProvided: () => Promise<void> | void,
+    validateRequired: () => Promise<void> | void,
+    execute: () => Promise<T> | T,
+    httpMethod: "GET" | "POST" = "GET",
   ): Promise<Response> {
     const spec = getEndpointByPath(path);
     if (!spec) {
@@ -174,10 +181,16 @@ export function createApp(deps: AppDependencies = {}) {
     }
 
     const config = resolveX402Config(c.env);
-    const requirements = buildPaymentRequirements(spec, c.req.url, config, "http");
+    const requirements = buildPaymentRequirements(
+      spec,
+      c.req.url,
+      config,
+      "http",
+      httpMethod,
+    );
 
     // Always return HTTP 402 Payment Required when no payment header is present,
-    // even if query params are omitted or synthetic (e.g. x402scan discovery probes).
+    // even if query/body params are omitted or synthetic (e.g. x402scan discovery probes).
     if (!extractPaymentHeader(c.req.raw.headers)) {
       return buildPaymentRequiredResponse(
         requirements,
@@ -185,9 +198,9 @@ export function createApp(deps: AppDependencies = {}) {
       );
     }
 
-    // Reject SSRF or malformed query inputs before verifying/settling payment
+    // Reject SSRF or malformed inputs before verifying/settling payment
     try {
-      validateProvided();
+      await validateProvided();
     } catch (err) {
       if (err instanceof ValidationError) {
         return c.json({ error: err.message, code: err.code }, 400);
@@ -206,7 +219,7 @@ export function createApp(deps: AppDependencies = {}) {
     }
 
     try {
-      validateRequired();
+      await validateRequired();
     } catch (err) {
       if (err instanceof ValidationError) {
         return c.json({ error: err.message, code: err.code }, 400);
@@ -260,7 +273,7 @@ export function createApp(deps: AppDependencies = {}) {
   // 1. GET /v1/site-audit?url=<https://...> — $0.01 USDC (10000)
   app.get("/v1/site-audit", (c) => {
     const rawUrl = c.req.query("url");
-    return handlePaidGet(
+    return handlePaidRoute(
       c,
       "/v1/site-audit",
       () => {
@@ -279,7 +292,7 @@ export function createApp(deps: AppDependencies = {}) {
   // 2. GET /v1/markdown?url=<https://...> — $0.005 USDC (5000)
   app.get("/v1/markdown", (c) => {
     const rawUrl = c.req.query("url");
-    return handlePaidGet(
+    return handlePaidRoute(
       c,
       "/v1/markdown",
       () => {
@@ -298,7 +311,7 @@ export function createApp(deps: AppDependencies = {}) {
   // 3. GET /v1/dns-whois?domain=<example.com> — $0.005 USDC (5000)
   app.get("/v1/dns-whois", (c) => {
     const rawDomain = c.req.query("domain");
-    return handlePaidGet(
+    return handlePaidRoute(
       c,
       "/v1/dns-whois",
       () => {
@@ -317,7 +330,7 @@ export function createApp(deps: AppDependencies = {}) {
   // 4. GET /v1/github-repo-intel?repo=<owner/repo> — $0.01 USDC (10000)
   app.get("/v1/github-repo-intel", (c) => {
     const rawRepo = c.req.query("repo");
-    return handlePaidGet(
+    return handlePaidRoute(
       c,
       "/v1/github-repo-intel",
       () => {
@@ -337,7 +350,7 @@ export function createApp(deps: AppDependencies = {}) {
   app.get("/v1/token-check", (c) => {
     const rawAddress = c.req.query("address");
     const rawChain = c.req.query("chain");
-    return handlePaidGet(
+    return handlePaidRoute(
       c,
       "/v1/token-check",
       () => {
@@ -356,6 +369,138 @@ export function createApp(deps: AppDependencies = {}) {
           fetcher,
           rpcUrl: c.env.BASE_RPC_URL || DEFAULT_BASE_RPC_URL,
         }),
+    );
+  });
+
+  // 6. GET /v1/x402-preflight?url=<https://...> — $0.003 USDC (3000)
+  app.get("/v1/x402-preflight", (c) => {
+    const rawUrl = c.req.query("url");
+    return handlePaidRoute(
+      c,
+      "/v1/x402-preflight",
+      () => {
+        if (rawUrl !== undefined) validatePublicHttpUrl(rawUrl);
+      },
+      () => {
+        if (!rawUrl) {
+          throw new ValidationError("Missing required query parameter `url`.", "MISSING_PARAM");
+        }
+        validatePublicHttpUrl(rawUrl);
+      },
+      () => runX402Preflight(rawUrl!, fetcher),
+    );
+  });
+
+  // 7. GET /v1/tx-receipt?tx=<0x64hex>[&expectedTo=<0x40hex>][&expectedMinUsdc=<number>] — $0.005 USDC (5000)
+  app.get("/v1/tx-receipt", (c) => {
+    const rawTx = c.req.query("tx");
+    const rawExpectedTo = c.req.query("expectedTo");
+    const rawExpectedMinUsdc = c.req.query("expectedMinUsdc");
+    return handlePaidRoute(
+      c,
+      "/v1/tx-receipt",
+      () => {
+        if (rawTx !== undefined) validateTxHash(rawTx);
+        if (rawExpectedTo !== undefined && rawExpectedTo !== "") {
+          validateEvmAddress(rawExpectedTo);
+        }
+        if (rawExpectedMinUsdc !== undefined && rawExpectedMinUsdc !== "") {
+          validateNonNegativeNumber(rawExpectedMinUsdc, "expectedMinUsdc");
+        }
+      },
+      () => {
+        if (!rawTx) {
+          throw new ValidationError("Missing required query parameter `tx`.", "MISSING_PARAM");
+        }
+        validateTxHash(rawTx);
+      },
+      () =>
+        runTxReceiptCheck(rawTx!, {
+          expectedTo: rawExpectedTo,
+          expectedMinUsdc: rawExpectedMinUsdc,
+          fetcher,
+          rpcUrl: c.env.BASE_RPC_URL || DEFAULT_BASE_RPC_URL,
+          usdcAddress: c.env.USDC_ADDRESS,
+        }),
+    );
+  });
+
+  // 8a. GET /v1/prompt-guard?text=<...> — $0.003 USDC (3000)
+  app.get("/v1/prompt-guard", (c) => {
+    const rawText = c.req.query("text");
+    return handlePaidRoute(
+      c,
+      "/v1/prompt-guard",
+      () => {
+        if (rawText !== undefined) validatePromptText(rawText);
+      },
+      () => {
+        if (rawText === undefined || rawText === "") {
+          throw new ValidationError("Missing required query parameter `text`.", "MISSING_PARAM");
+        }
+        validatePromptText(rawText);
+      },
+      () => runPromptGuard(rawText!),
+      "GET",
+    );
+  });
+
+  // 8b. POST /v1/prompt-guard — $0.003 USDC (3000)
+  app.post("/v1/prompt-guard", (c) => {
+    let resolvedText: string | undefined;
+
+    const parseBodyText = async (): Promise<string | undefined> => {
+      if (resolvedText !== undefined) return resolvedText;
+      const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+      if (contentType.includes("application/json")) {
+        let body: unknown;
+        try {
+          body = await c.req.json();
+        } catch {
+          throw new ValidationError("Invalid JSON request body.", "INVALID_JSON");
+        }
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          throw new ValidationError(
+            "Request body must be a JSON object with a `text` string field.",
+            "INVALID_INPUT",
+          );
+        }
+        const textVal = (body as Record<string, unknown>).text;
+        if (textVal === undefined || textVal === null) {
+          return undefined;
+        }
+        if (typeof textVal !== "string") {
+          throw new ValidationError("Field `text` must be a string.", "INVALID_INPUT");
+        }
+        resolvedText = textVal;
+        return resolvedText;
+      }
+
+      const rawBody = await c.req.text();
+      if (rawBody.length === 0) return undefined;
+      resolvedText = rawBody;
+      return resolvedText;
+    };
+
+    return handlePaidRoute(
+      c,
+      "/v1/prompt-guard",
+      async () => {
+        const text = await parseBodyText();
+        if (text !== undefined) validatePromptText(text);
+      },
+      async () => {
+        const text = await parseBodyText();
+        if (text === undefined || text === "") {
+          throw new ValidationError(
+            "Missing required `text` field in request body.",
+            "MISSING_PARAM",
+          );
+        }
+        validatePromptText(text);
+      },
+      () => runPromptGuard(resolvedText!),
+      "POST",
     );
   });
 

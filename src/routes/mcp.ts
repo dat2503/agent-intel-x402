@@ -11,8 +11,11 @@ import {
   validateDomain,
   validateEvmAddress,
   validateGithubRepo,
+  validateNonNegativeNumber,
+  validatePromptText,
   validatePublicHttpUrl,
   validateTokenChain,
+  validateTxHash,
   ValidationError,
 } from "../lib/security";
 import {
@@ -27,8 +30,11 @@ import {
 import { runDnsWhois } from "../services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "../services/githubRepoIntel";
 import { runUrlToMarkdown } from "../services/markdown";
+import { runPromptGuard } from "../services/promptGuard";
 import { runSiteAudit } from "../services/siteAudit";
 import { runTokenCheck } from "../services/tokenCheck";
+import { runTxReceiptCheck } from "../services/txReceipt";
+import { runX402Preflight } from "../services/x402Preflight";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -89,7 +95,8 @@ function validateToolArguments(
 ): void {
   switch (toolId) {
     case "site_audit":
-    case "url_to_markdown": {
+    case "url_to_markdown":
+    case "x402_preflight": {
       const rawUrl = args.url;
       if (rawUrl === undefined || rawUrl === null || rawUrl === "") {
         if (requireAll) {
@@ -149,6 +156,61 @@ function validateToolArguments(
       }
       return;
     }
+    case "tx_receipt": {
+      const rawTx = args.tx;
+      if (rawTx !== undefined && rawTx !== null && rawTx !== "") {
+        if (typeof rawTx !== "string") {
+          throw new ValidationError("Argument `tx` must be a string.", "INVALID_TX_HASH");
+        }
+        validateTxHash(rawTx);
+      } else if (requireAll) {
+        throw new ValidationError("Missing required argument `tx`.", "MISSING_PARAM");
+      }
+      if (
+        args.expectedTo !== undefined &&
+        args.expectedTo !== null &&
+        args.expectedTo !== ""
+      ) {
+        if (typeof args.expectedTo !== "string") {
+          throw new ValidationError(
+            "Argument `expectedTo` must be a string.",
+            "INVALID_ADDRESS",
+          );
+        }
+        validateEvmAddress(args.expectedTo);
+      }
+      if (
+        args.expectedMinUsdc !== undefined &&
+        args.expectedMinUsdc !== null &&
+        args.expectedMinUsdc !== ""
+      ) {
+        if (
+          typeof args.expectedMinUsdc !== "number" &&
+          typeof args.expectedMinUsdc !== "string"
+        ) {
+          throw new ValidationError(
+            "Argument `expectedMinUsdc` must be a number.",
+            "INVALID_NUMBER",
+          );
+        }
+        validateNonNegativeNumber(args.expectedMinUsdc, "expectedMinUsdc");
+      }
+      return;
+    }
+    case "prompt_guard": {
+      const rawText = args.text;
+      if (rawText === undefined || rawText === null || rawText === "") {
+        if (requireAll) {
+          throw new ValidationError("Missing required argument `text`.", "MISSING_PARAM");
+        }
+        return;
+      }
+      if (typeof rawText !== "string") {
+        throw new ValidationError("Argument `text` must be a string.", "INVALID_INPUT");
+      }
+      validatePromptText(rawText);
+      return;
+    }
   }
 }
 
@@ -176,6 +238,22 @@ async function executeTool(
           rpcUrl: env.BASE_RPC_URL || DEFAULT_BASE_RPC_URL,
         },
       );
+    case "x402_preflight":
+      return runX402Preflight(String(args.url), fetcher);
+    case "tx_receipt":
+      return runTxReceiptCheck(String(args.tx), {
+        expectedTo: typeof args.expectedTo === "string" ? args.expectedTo : undefined,
+        expectedMinUsdc:
+          typeof args.expectedMinUsdc === "number" ||
+          typeof args.expectedMinUsdc === "string"
+            ? args.expectedMinUsdc
+            : undefined,
+        fetcher,
+        rpcUrl: env.BASE_RPC_URL || DEFAULT_BASE_RPC_URL,
+        usdcAddress: env.USDC_ADDRESS,
+      });
+    case "prompt_guard":
+      return runPromptGuard(String(args.text));
   }
 }
 

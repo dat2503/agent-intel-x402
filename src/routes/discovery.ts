@@ -485,7 +485,7 @@ export function buildOpenApiJson(
       },
     );
 
-    paths[ep.path] = {
+    const pathItem: Record<string, unknown> = {
       get: {
         operationId: ep.id,
         summary: ep.name,
@@ -531,6 +531,62 @@ export function buildOpenApiJson(
         },
       },
     };
+
+    if (ep.additionalMethods?.includes("POST")) {
+      pathItem.post = {
+        operationId: `${ep.id}_post`,
+        summary: `${ep.name} (POST)`,
+        description: ep.description,
+        security: [],
+        "x-payment-info": {
+          protocols: ["x402"],
+          price: {
+            mode: "fixed",
+            currency: "USD",
+            amount: parseUsdAmount(ep.priceUsd),
+          },
+        },
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: ep.inputSchema,
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: ep.outputDescription,
+            content: {
+              "application/json": {
+                schema: ep.outputSchema,
+              },
+            },
+          },
+          "402": {
+            description: `Payment Required (${ep.priceUsd} USDC on Base mainnet via x402).`,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    x402Version: { type: "integer", example: 1 },
+                    error: { type: "string" },
+                    accepts: {
+                      type: "array",
+                      items: { type: "object" },
+                    },
+                  },
+                  required: ["x402Version", "accepts"],
+                },
+              },
+            },
+          },
+        },
+      };
+    }
+
+    paths[ep.path] = pathItem;
   }
 
   return {

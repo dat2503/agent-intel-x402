@@ -3,13 +3,17 @@ export type ToolId =
   | "url_to_markdown"
   | "dns_whois"
   | "github_repo_intel"
-  | "token_check";
+  | "token_check"
+  | "x402_preflight"
+  | "tx_receipt"
+  | "prompt_guard";
 
 export interface PaidEndpointSpec {
   id: ToolId;
   name: string;
   path: string;
   method: "GET";
+  additionalMethods?: readonly ("POST")[];
   priceUsd: string;
   maxAmountRequired: string; // USDC atomic units (6 decimals)
   description: string;
@@ -230,6 +234,136 @@ export const PAID_ENDPOINTS: readonly PaidEndpointSpec[] = [
         market: { type: "object" },
         riskFlags: { type: "array", items: { type: "string" } },
         riskLevel: { type: "string" },
+      },
+    },
+  },
+  {
+    id: "x402_preflight",
+    name: "x402 Endpoint Pre-Flight Check",
+    path: "/v1/x402-preflight",
+    method: "GET",
+    priceUsd: "$0.003",
+    maxAmountRequired: "3000",
+    description:
+      "Pre-flight probes a public URL/x402 endpoint with SSRF protection, follows up to 5 redirects, captures latency and HSTS/CSP headers, decodes HTTP 402 PAYMENT-REQUIRED challenges (network, asset, payTo, USD price), and flags safety/pricing warnings.",
+    exampleQuery: "?url=https://api.valoire.studio/v1/site-audit",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          format: "uri",
+          description: "Public http:// or https:// URL to pre-flight check.",
+        },
+      },
+      required: ["url"],
+      additionalProperties: false,
+    },
+    outputDescription:
+      "JSON pre-flight report with verdict (pass/warn/fail), warnings, redirectChain, securityHeaders, parsed x402 challenge, and latencyMs.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        requestedUrl: { type: "string" },
+        finalUrl: { type: "string" },
+        status: { type: "number" },
+        isX402: { type: "boolean" },
+        verdict: { type: "string", enum: ["pass", "warn", "fail"] },
+        warnings: { type: "array", items: { type: "string" } },
+        redirectChain: { type: "array" },
+        securityHeaders: { type: "object" },
+        x402: { type: ["object", "null"] },
+        latencyMs: { type: "number" },
+      },
+    },
+  },
+  {
+    id: "tx_receipt",
+    name: "Base USDC Transaction Receipt Verifier",
+    path: "/v1/tx-receipt",
+    method: "GET",
+    priceUsd: "$0.005",
+    maxAmountRequired: "5000",
+    description:
+      "Verifies a finalized Base mainnet (eip155:8453) transaction via RPC, computes confirmations and status, decodes native Base USDC Transfer logs, and optionally asserts expectedTo recipient and expectedMinUsdc amount.",
+    exampleQuery:
+      "?tx=0x0000000000000000000000000000000000000000000000000000000000000000",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tx: {
+          type: "string",
+          pattern: "^0x[0-9a-fA-F]{64}$",
+          description: "32-byte Base mainnet transaction hash (0x + 64 hex chars).",
+        },
+        expectedTo: {
+          type: "string",
+          pattern: "^0x[0-9a-fA-F]{40}$",
+          description: "Optional expected USDC recipient address (0x + 40 hex chars).",
+        },
+        expectedMinUsdc: {
+          type: "number",
+          minimum: 0,
+          description: "Optional minimum expected USDC amount (e.g. 0.01).",
+        },
+      },
+      required: ["tx"],
+      additionalProperties: false,
+    },
+    outputDescription:
+      "JSON Base mainnet receipt report with status, blockNumber, confirmations, gasUsed, decoded usdcTransfers, totalUsdcTransferred, and optional assertionPassed/assertionDetails.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        txHash: { type: "string" },
+        chain: { type: "string" },
+        network: { type: "string" },
+        status: { type: "string", enum: ["success", "reverted", "not_found"] },
+        blockNumber: { type: ["number", "null"] },
+        latestBlockNumber: { type: ["number", "null"] },
+        confirmations: { type: "number" },
+        from: { type: ["string", "null"] },
+        to: { type: ["string", "null"] },
+        gasUsed: { type: ["number", "null"] },
+        usdcTransfers: { type: "array" },
+        totalUsdcTransferred: { type: "number" },
+        assertionPassed: { type: ["boolean", "null"] },
+        assertionDetails: { type: ["object", "null"] },
+      },
+    },
+  },
+  {
+    id: "prompt_guard",
+    name: "Prompt Injection & Unicode Safety Guard",
+    path: "/v1/prompt-guard",
+    method: "GET",
+    additionalMethods: ["POST"],
+    priceUsd: "$0.003",
+    maxAmountRequired: "3000",
+    description:
+      "Fast deterministic AI-agent safety scanner for untrusted text/HTML/JSON before LLM ingestion: detects prompt injection, invisible/bidi/tag Unicode spoofing, exposed API keys/private keys/JWTs, and SSRF/local URLs, returning riskScore (0-100) and sanitizedText.",
+    exampleQuery: "?text=Hello+world",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: "Untrusted text, HTML, or JSON payload to scan (max 100,000 chars).",
+        },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    outputDescription:
+      "JSON safety report with verdict (safe/warn/block), riskScore (0-100), findings[], sanitizedText (invisible/bidi chars stripped), and scan stats.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        verdict: { type: "string", enum: ["safe", "warn", "block"] },
+        riskScore: { type: "number" },
+        findings: { type: "array" },
+        sanitizedText: { type: "string" },
+        stats: { type: "object" },
       },
     },
   },

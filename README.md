@@ -22,8 +22,10 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 | :--- | :--- |
 | `GET /` | Landing page (HTML by default, JSON with `Accept: application/json`) |
 | `GET /health` | Health check with network & `payTo` |
+| `GET /openapi.json` | OpenAPI 3.1.0 specification with `x-payment-info` and `402` responses |
 | `GET /llms.txt` | Concise machine-readable guide for AI agents |
 | `GET /.well-known/agent.json` | Agent Card manifest with skills, schemas, and x402 pricing |
+| `GET /.well-known/x402` | x402scan origin discovery fan-out document |
 | `GET /.well-known/x402.json` | Structured x402 Bazaar discovery manifest |
 | `POST /mcp` | Streamable HTTP JSON-RPC 2.0 MCP server (`initialize` & `tools/list` are free; `tools/call` is x402-gated) |
 
@@ -36,6 +38,9 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 | `GET /v1/dns-whois?domain=<example.com>` | `dns_whois` | **$0.005** | `5000` | Cloudflare DoH (`A`, `AAAA`, `MX`, `TXT`, `NS`, `CAA`, `_dmarc`), SPF & DMARC parsing, RDAP registrar/status/dates, and email-security score (0–100) |
 | `GET /v1/github-repo-intel?repo=<owner/repo>` | `github_repo_intel` | **$0.01** | `10000` | Public GitHub repository due-diligence snapshot: stars, forks, open issues, license, primary language, recent commits/releases, freshness/activity tier, and risk signals |
 | `GET /v1/token-check?address=<0x...>&chain=base` | `token_check` | **$0.01** | `10000` | Base mainnet RPC bytecode + ERC-20 `name`/`symbol`/`decimals`/`totalSupply` + live DexScreener Base pairs, liquidity USD, 24h volume, price, and automated risk flags |
+| `GET /v1/x402-preflight?url=<https://...>` | `x402_preflight` | **$0.003** | `3000` | Pre-flight probe of external URL/x402 endpoints: SSRF-safe redirect tracking (up to 5 hops), HSTS/CSP headers, HTTP 402 `PAYMENT-REQUIRED` / JSON challenge decoding (network, asset, `payTo`, USD price), and verdict/warnings |
+| `GET /v1/tx-receipt?tx=<0x64hex>[&expectedTo=<0x40hex>][&expectedMinUsdc=<n>]` | `tx_receipt` | **$0.005** | `5000` | Verifies Base mainnet (`eip155:8453`) transaction receipt & confirmations via RPC, decodes native Base USDC `Transfer` logs, and optionally asserts `expectedTo` and `expectedMinUsdc` |
+| `POST /v1/prompt-guard` / `GET /v1/prompt-guard?text=<...>` | `prompt_guard` | **$0.003** | `3000` | Deterministic (<5 ms) AI-agent safety scanner detecting prompt injection, hidden/bidi/tag Unicode spoofing, exposed API keys/private keys/JWTs, and SSRF/local URLs; returns `verdict`, `riskScore`, `findings[]`, and `sanitizedText` |
 
 ---
 
@@ -108,12 +113,12 @@ src/
   index.ts                  # Cloudflare Worker ExportedHandler<Env> entrypoint
   app.ts                    # Hono router, CORS, structured logs, paid & free routes
   lib/
-    catalog.ts              # Single source of truth for all 5 endpoints & schemas
+    catalog.ts              # Single source of truth for all 8 endpoints & schemas
     fetch.ts                # SSRF-checked redirect follower & 512 KB bounded reader
-    security.ts             # SSRF guard + URL/domain/repo/EVM address validators
+    security.ts             # SSRF guard + URL/domain/repo/EVM/tx/text validators
     x402.ts                 # x402 402 builder, Bazaar metadata, /verify & /settle client
   routes/
-    discovery.ts            # /, /llms.txt, /.well-known/agent.json, /.well-known/x402.json
+    discovery.ts            # /, /openapi.json, /llms.txt, /.well-known/{agent.json,x402,x402.json}
     mcp.ts                  # Streamable HTTP JSON-RPC 2.0 MCP server
   services/
     siteAudit.ts            # /v1/site-audit
@@ -121,6 +126,9 @@ src/
     dnsWhois.ts             # /v1/dns-whois
     githubRepoIntel.ts      # /v1/github-repo-intel
     tokenCheck.ts           # /v1/token-check
+    x402Preflight.ts        # /v1/x402-preflight
+    txReceipt.ts            # /v1/tx-receipt
+    promptGuard.ts          # /v1/prompt-guard
 test/
   app.test.ts               # Discovery, 402, facilitator verify/settle, SSRF, MCP tests
   services.test.ts          # HTML-to-Markdown, SPF/DMARC scoring, robots & cap tests
