@@ -16,9 +16,11 @@ import {
   parseSpfRecords,
 } from "../src/services/dnsWhois";
 import { htmlToMarkdown } from "../src/services/markdown";
+import { runPolymarketSnapshot } from "../src/services/polymarketSnapshot";
 import { runPromptGuard } from "../src/services/promptGuard";
 import { parseRobotsTxt } from "../src/services/siteAudit";
 import { ERC20_TRANSFER_TOPIC0, runTxReceiptCheck } from "../src/services/txReceipt";
+import { runX402Decode } from "../src/services/x402Decode";
 import { runX402Preflight } from "../src/services/x402Preflight";
 
 describe("HTML-to-Markdown conversion", () => {
@@ -661,5 +663,319 @@ describe("company-enrich service", () => {
     expect(res.website.error).toContain("connection refused");
     expect(res.confidence.level).toBe("low");
     expect(res.confidence.score).toBe(0);
+  });
+});
+
+describe("Polymarket snapshot service", () => {
+  it("falls back to /events?slug=... when /markets?slug=... returns empty and computes spread", async () => {
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url === "https://gamma-api.polymarket.com/markets?slug=us-fed-rate-cut") {
+        return Response.json([]);
+      }
+      if (url === "https://gamma-api.polymarket.com/events?slug=us-fed-rate-cut") {
+        return Response.json([
+          {
+            slug: "us-fed-rate-cut",
+            title: "Fed Rate Cut 2026",
+            markets: [
+              {
+                id: "m-1",
+                question: "Will the Fed cut rates by 25 bps?",
+                slug: "fed-cut-25bps",
+                active: true,
+                closed: false,
+                outcomes: '["Yes", "No"]',
+                outcomePrices: '["0.675", "0.325"]',
+                volume24hr: "540123.456",
+                volumeNum: 4200000,
+                liquidityNum: "810000.12",
+                bestBid: "0.67",
+                bestAsk: "0.68",
+                endDate: "2026-12-18T19:00:00Z",
+              },
+              {
+                id: "m-2",
+                question: "Will the Fed cut rates by 50 bps?",
+                slug: "fed-cut-50bps",
+                active: false,
+                closed: true,
+                outcomes: ["Yes", "No"],
+                outcomePrices: [0.05, 0.95],
+                volume24hr: 12000,
+                liquidityNum: 50000,
+                spread: 0.015,
+                endDateIso: "2026-12-18",
+              },
+            ],
+          },
+        ]);
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const report = await runPolymarketSnapshot({ slug: "us-fed-rate-cut", limit: 5 }, mockFetch);
+    expect(report.source).toBe("https://gamma-api.polymarket.com/events");
+    expect(report.count).toBe(2);
+    expect(report.markets[0]).toMatchObject({
+      id: "m-1",
+      title: "Will the Fed cut rates by 25 bps?",
+      slug: "fed-cut-25bps",
+      eventSlug: "us-fed-rate-cut",
+      active: true,
+      closed: false,
+      status: "active",
+      volume24hUsd: 540123.46,
+      liquidityUsd: 810000.12,
+      spread: 0.01,
+      bestBid: 0.67,
+      bestAsk: 0.68,
+      endDate: "2026-12-18T19:00:00Z",
+      url: "https://polymarket.com/event/us-fed-rate-cut",
+    });
+    expect(report.markets[0].outcomes).toEqual([
+      { outcome: "Yes", price: 0.675, probabilityPct: 67.5 },
+      { outcome: "No", price: 0.325, probabilityPct: 32.5 },
+    ]);
+    expect(report.markets[1].status).toBe("closed");
+    expect(report.markets[1].spread).toBe(0.015);
+  });
+
+  it("falls back to /markets volume scan when /public-search fails and respects limit", async () => {
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://gamma-api.polymarket.com/public-search")) {
+        return new Response("Service Unavailable", { status: 503 });
+      }
+      if (url.startsWith("https://gamma-api.polymarket.com/markets")) {
+        return Response.json([
+          {
+            id: "a",
+            question: "Ethereum ETF inflows above $1B?",
+            slug: "eth-etf-1b",
+            active: true,
+            closed: false,
+            outcomes: '["Yes","No"]',
+            outcomePrices: '["0.55","0.45"]',
+            volume24hr: 90000,
+            liquidityNum: 200000,
+          },
+          {
+            id: "b",
+            question: "Ethereum flips Bitcoin market cap?",
+            slug: "eth-flips-btc",
+            active: true,
+            closed: false,
+            outcomes: '["Yes","No"]',
+            outcomePrices: '["0.12","0.88"]',
+            volume24hr: 250000,
+            liquidityNum: 400000,
+          },
+          {
+            id: "c",
+            question: "Unrelated sports match",
+            slug: "sports-match",
+            active: true,
+            closed: false,
+            volume24hr: 999999,
+          },
+        ]);
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const report = await runPolymarketSnapshot({ q: "ethereum", limit: 1 }, mockFetch);
+    expect(report.source).toBe("https://gamma-api.polymarket.com/markets");
+    expect(report.count).toBe(1);
+    expect(report.markets[0].slug).toBe("eth-flips-btc");
+    expect(report.markets[0].url).toBe("https://polymarket.com/market/eth-flips-btc");
+  });
+
+  it("validates query/slug/limit inputs strictly", async () => {
+    await expect(runPolymarketSnapshot({})).rejects.toThrow(ValidationError);
+    await expect(runPolymarketSnapshot({ slug: "bad/slug" })).rejects.toThrow(ValidationError);
+    await expect(runPolymarketSnapshot({ q: "btc", limit: 11 })).rejects.toThrow(ValidationError);
+    await expect(runPolymarketSnapshot({ q: "btc", limit: 0 })).rejects.toThrow(ValidationError);
+  });
+});
+
+describe("x402 header & EIP-3009 decoder service", () => {
+  const FIXED_NOW = 1_750_000_000;
+  const VALID_NONCE = `0x${"ab".repeat(32)}`;
+  const VALID_SIG_65 = `0x${"cd".repeat(65)}`;
+  const PAYER_ADDR = "0x1111111111111111111111111111111111111111";
+
+  it("decodes base64 v1 PAYMENT-REQUIRED header cleanly", () => {
+    const raw = btoa(
+      JSON.stringify({
+        x402Version: 1,
+        error: "Payment Required",
+        accepts: [
+          {
+            scheme: "exact",
+            network: "eip155:8453",
+            maxAmountRequired: "15000",
+            resource: "https://api.valoire.studio/v1/company-enrich",
+            description: "Company enrichment",
+            payTo: DEFAULT_PAY_TO,
+            asset: DEFAULT_USDC_ADDRESS,
+            maxTimeoutSeconds: 60,
+            extra: { name: "USD Coin", version: "2" },
+          },
+        ],
+      }),
+    );
+
+    const res = runX402Decode(raw, { nowSeconds: FIXED_NOW });
+    expect(res.valid).toBe(true);
+    expect(res.format).toBe("payment_required_v1");
+    expect(res.encoding).toBe("base64");
+    expect(res.x402Version).toBe(1);
+    expect(res.scheme).toBe("exact");
+    expect(res.chain).toMatchObject({
+      caip2: "eip155:8453",
+      chainId: 8453,
+      name: "Base Mainnet",
+      isBaseMainnet: true,
+      isTestnet: false,
+    });
+    expect(res.isNativeBaseUsdc).toBe(true);
+    expect(res.payTo).toBe(DEFAULT_PAY_TO);
+    expect(res.amount).toEqual({
+      atomic: "15000",
+      usdc: 0.015,
+      formattedUsdc: "$0.015 USDC",
+    });
+    expect(res.errors).toEqual([]);
+    expect(res.warnings).toEqual([]);
+  });
+
+  it("decodes raw JSON v2 PAYMENT-REQUIRED header", () => {
+    const raw = JSON.stringify({
+      x402Version: 2,
+      resource: { url: "https://api.valoire.studio/v1/x402-decode" },
+      accepts: [
+        {
+          scheme: "exact",
+          network: "eip155:8453",
+          amount: "2000",
+          payTo: DEFAULT_PAY_TO,
+          asset: DEFAULT_USDC_ADDRESS,
+          maxTimeoutSeconds: 60,
+          extra: { name: "USD Coin", version: "2" },
+        },
+      ],
+    });
+
+    const res = runX402Decode(raw, { nowSeconds: FIXED_NOW });
+    expect(res.valid).toBe(true);
+    expect(res.format).toBe("payment_required_v2");
+    expect(res.encoding).toBe("json");
+    expect(res.amount.usdc).toBe(0.002);
+    expect(res.resource).toBe("https://api.valoire.studio/v1/x402-decode");
+  });
+
+  it("decodes base64url X-PAYMENT EIP-3009 authorization and validates timing, nonce, and signature", () => {
+    const json = JSON.stringify({
+      x402Version: 1,
+      scheme: "exact",
+      network: "eip155:8453",
+      payload: {
+        signature: VALID_SIG_65,
+        authorization: {
+          from: PAYER_ADDR,
+          to: DEFAULT_PAY_TO,
+          value: "3000",
+          validAfter: String(FIXED_NOW - 60),
+          validBefore: String(FIXED_NOW + 300),
+          nonce: VALID_NONCE,
+        },
+      },
+    });
+    const base64url = btoa(json).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+    const res = runX402Decode(`X-PAYMENT: ${base64url}`, { nowSeconds: FIXED_NOW });
+    expect(res.valid).toBe(true);
+    expect(res.format).toBe("payment_signature_v1");
+    expect(res.encoding).toBe("base64url");
+    expect(res.amount.atomic).toBe("3000");
+    expect(res.amount.usdc).toBe(0.003);
+    expect(res.authorization).toMatchObject({
+      from: PAYER_ADDR,
+      to: DEFAULT_PAY_TO,
+      validityWindowSeconds: 360,
+      validAfter: { unix: FIXED_NOW - 60, isNotYetValid: false },
+      validBefore: { unix: FIXED_NOW + 300, isExpired: false, secondsRemaining: 300 },
+      nonce: { raw: VALID_NONCE, isValidBytes32: true, byteLength: 32 },
+    });
+    expect(res.signature).toMatchObject({
+      present: true,
+      isHex: true,
+      byteLength: 65,
+      isStandardEcdsa65Bytes: true,
+    });
+    expect(res.errors).toEqual([]);
+  });
+
+  it("flags expired, not-yet-valid, bad nonce, bad addresses, testnet, and payTo mismatch", () => {
+    const expiredV2 = btoa(
+      JSON.stringify({
+        x402Version: 2,
+        accepted: {
+          scheme: "exact",
+          network: "base-sepolia",
+          asset: DEFAULT_USDC_ADDRESS,
+          payTo: DEFAULT_PAY_TO,
+        },
+        payload: {
+          signature: "0xdeadbeef",
+          authorization: {
+            from: "0xnotanaddress",
+            to: "0x2222222222222222222222222222222222222222",
+            value: "2500000",
+            validAfter: String(FIXED_NOW + 100),
+            validBefore: String(FIXED_NOW - 10),
+            nonce: "0x1234",
+          },
+        },
+      }),
+    );
+
+    const res = runX402Decode(expiredV2, { nowSeconds: FIXED_NOW });
+    expect(res.valid).toBe(false);
+    expect(res.format).toBe("payment_signature_v2");
+    expect(res.chain.caip2).toBe("eip155:84532");
+    expect(res.chain.isTestnet).toBe(true);
+    expect(res.authorization?.validBefore.isExpired).toBe(true);
+    expect(res.authorization?.validAfter.isNotYetValid).toBe(true);
+    expect(res.authorization?.nonce.isValidBytes32).toBe(false);
+    expect(res.errors).toEqual(
+      expect.arrayContaining([
+        "INVALID_FROM_ADDRESS",
+        "PAY_TO_MISMATCH_BETWEEN_ACCEPTED_AND_AUTHORIZATION",
+        "AUTHORIZATION_NOT_YET_VALID",
+        "AUTHORIZATION_EXPIRED",
+        "INVALID_VALIDITY_WINDOW",
+        "INVALID_NONCE_FORMAT",
+      ]),
+    );
+    expect(res.warnings).toEqual(
+      expect.arrayContaining([
+        "NON_CAIP2_NETWORK_FORMAT",
+        "TESTNET_NETWORK",
+        "NON_65_BYTE_SIGNATURE",
+        "AMOUNT_EXCEEDS_1_USD",
+      ]),
+    );
+  });
+
+  it("returns structured diagnostic errors on invalid base64 or malformed JSON", () => {
+    const badBase64 = runX402Decode("!!!invalid-base64!!!", { nowSeconds: FIXED_NOW });
+    expect(badBase64.valid).toBe(false);
+    expect(badBase64.errors).toContain("INVALID_BASE64_OR_JSON");
+
+    const badJson = runX402Decode(btoa("not-json"), { nowSeconds: FIXED_NOW });
+    expect(badJson.valid).toBe(false);
+    expect(badJson.errors).toContain("INVALID_JSON_PAYLOAD");
   });
 });

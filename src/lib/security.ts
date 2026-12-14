@@ -510,3 +510,86 @@ export function validatePromptText(rawText: string): string {
   }
   return rawText;
 }
+
+export const MAX_POLYMARKET_QUERY_CHARS = 200;
+export const MAX_POLYMARKET_SLUG_CHARS = 200;
+export const DEFAULT_POLYMARKET_LIMIT = 5;
+export const MAX_POLYMARKET_LIMIT = 10;
+
+export function validatePolymarketQuery(rawQuery: string): string {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) {
+    throw new ValidationError(
+      "Parameter `q` must be a non-empty search string.",
+      "INVALID_QUERY",
+    );
+  }
+  if (trimmed.length > MAX_POLYMARKET_QUERY_CHARS) {
+    throw new ValidationError(
+      `Parameter \`q\` exceeds maximum length of ${MAX_POLYMARKET_QUERY_CHARS} characters.`,
+      "INVALID_QUERY",
+    );
+  }
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new ValidationError(
+      "Parameter `q` contains invalid control characters.",
+      "INVALID_QUERY",
+    );
+  }
+  return trimmed;
+}
+
+export function validatePolymarketSlug(rawSlug: string): string {
+  const trimmed = rawSlug.trim().toLowerCase();
+  if (!trimmed || trimmed.length > MAX_POLYMARKET_SLUG_CHARS) {
+    throw new ValidationError(
+      "Parameter `slug` must be a valid Polymarket market or event slug.",
+      "INVALID_SLUG",
+    );
+  }
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(trimmed)) {
+    throw new ValidationError(
+      `Invalid Polymarket slug "${rawSlug}". Expected lowercase letters, numbers, hyphens, or underscores.`,
+      "INVALID_SLUG",
+    );
+  }
+  return trimmed;
+}
+
+export function validatePolymarketLimit(rawLimit: string | number | undefined): number {
+  if (rawLimit === undefined || rawLimit === null || rawLimit === "") {
+    return DEFAULT_POLYMARKET_LIMIT;
+  }
+  const parsed =
+    typeof rawLimit === "number" ? rawLimit : Number(String(rawLimit).trim());
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < 1 ||
+    parsed > MAX_POLYMARKET_LIMIT
+  ) {
+    throw new ValidationError(
+      `Parameter \`limit\` must be an integer between 1 and ${MAX_POLYMARKET_LIMIT}.`,
+      "INVALID_LIMIT",
+    );
+  }
+  return parsed;
+}
+
+export const MAX_X402_HEADER_CHARS = 32_768;
+
+export function validateX402HeaderInput(rawHeader: string): string {
+  const trimmed = rawHeader.trim();
+  if (!trimmed) {
+    throw new ValidationError(
+      "Parameter `header` must be a non-empty base64 or JSON x402 header string.",
+      "MISSING_PARAM",
+    );
+  }
+  if (trimmed.length > MAX_X402_HEADER_CHARS) {
+    throw new ValidationError(
+      `Parameter \`header\` exceeds maximum length of ${MAX_X402_HEADER_CHARS} characters.`,
+      "HEADER_TOO_LONG",
+    );
+  }
+  return trimmed;
+}

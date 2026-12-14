@@ -7,7 +7,9 @@ export type ToolId =
   | "x402_preflight"
   | "tx_receipt"
   | "prompt_guard"
-  | "company_enrich";
+  | "company_enrich"
+  | "polymarket_snapshot"
+  | "x402_decode";
 
 export interface PaidEndpointSpec {
   id: ToolId;
@@ -413,6 +415,100 @@ export const PAID_ENDPOINTS: readonly PaidEndpointSpec[] = [
         confidence: { type: "object" },
         signals: { type: "object" },
         enrichedAt: { type: "string" },
+      },
+    },
+  },
+  {
+    id: "polymarket_snapshot",
+    name: "Polymarket Live Prediction Market Snapshot",
+    path: "/v1/polymarket-snapshot",
+    method: "GET",
+    priceUsd: "$0.003",
+    maxAmountRequired: "3000",
+    description:
+      "Fetches live public Polymarket prediction market data via the Gamma API by search term (`q`) or event/market `slug` (up to 10 markets) and returns an agent-ready JSON snapshot with title, slug, active/closed status, outcome probabilities/prices, 24h volume, liquidity, spread, end date, and canonical Polymarket URL.",
+    exampleQuery: "?q=bitcoin&limit=5",
+    inputSchema: {
+      type: "object",
+      properties: {
+        q: {
+          type: "string",
+          description: "Search term to match Polymarket markets (required if `slug` is omitted).",
+        },
+        slug: {
+          type: "string",
+          description: "Exact Polymarket market or event slug (required if `q` is omitted).",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 10,
+          default: 5,
+          description: "Maximum number of markets to return (default 5, max 10).",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    outputDescription:
+      "JSON Polymarket snapshot containing query metadata, source URL, market count, normalized markets[] (title, slug, status, outcomes with price/probabilityPct, volume24hUsd, liquidityUsd, spread, endDate, canonical url), and fetchedAt timestamp.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "object" },
+        source: { type: "string" },
+        count: { type: "number" },
+        markets: { type: "array" },
+        fetchedAt: { type: "string" },
+      },
+    },
+  },
+  {
+    id: "x402_decode",
+    name: "x402 Header & EIP-3009 Authorization Decoder",
+    path: "/v1/x402-decode",
+    method: "GET",
+    priceUsd: "$0.002",
+    maxAmountRequired: "2000",
+    description:
+      "Deterministic decoder and diagnostic validator for base64 or JSON x402 headers (v1/v2 PAYMENT-REQUIRED, PAYMENT-SIGNATURE, X-PAYMENT, and EIP-3009 authorizations): parses scheme, CAIP-2 network/chain ID, asset contract, payTo, atomic & human-readable USDC amount, validAfter/validBefore expiration status, nonce format, and structural warnings/errors.",
+    exampleQuery: "?header=eyJ4NDAyVmVyc2lvbiI6MX0=",
+    inputSchema: {
+      type: "object",
+      properties: {
+        header: {
+          type: "string",
+          description:
+            "Base64, base64url, or raw JSON string from a PAYMENT-REQUIRED, PAYMENT-SIGNATURE, or X-PAYMENT HTTP header.",
+        },
+      },
+      required: ["header"],
+      additionalProperties: false,
+    },
+    outputDescription:
+      "JSON diagnostic report with valid boolean, detected format/encoding, x402Version, scheme, network/CAIP-2 chain info, asset, payTo, atomic & USDC amount, accepts[], EIP-3009 authorization timing/nonce diagnostics, signature info, errors[], and warnings[].",
+    outputSchema: {
+      type: "object",
+      properties: {
+        valid: { type: "boolean" },
+        format: { type: "string" },
+        encoding: { type: "string" },
+        headerBytes: { type: "number" },
+        x402Version: { type: ["number", "null"] },
+        scheme: { type: ["string", "null"] },
+        network: { type: ["string", "null"] },
+        chain: { type: "object" },
+        asset: { type: ["string", "null"] },
+        isNativeBaseUsdc: { type: "boolean" },
+        payTo: { type: ["string", "null"] },
+        amount: { type: "object" },
+        resource: { type: ["string", "null"] },
+        accepts: { type: "array" },
+        authorization: { type: ["object", "null"] },
+        signature: { type: ["object", "null"] },
+        errors: { type: "array", items: { type: "string" } },
+        warnings: { type: "array", items: { type: "string" } },
+        evaluatedAt: { type: "string" },
       },
     },
   },

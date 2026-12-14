@@ -42,6 +42,8 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 | `GET /v1/tx-receipt?tx=<0x64hex>[&expectedTo=<0x40hex>][&expectedMinUsdc=<n>]` | `tx_receipt` | **$0.005** | `5000` | Verifies Base mainnet (`eip155:8453`) transaction receipt & confirmations via RPC, decodes native Base USDC `Transfer` logs, and optionally asserts `expectedTo` and `expectedMinUsdc` |
 | `POST /v1/prompt-guard` / `GET /v1/prompt-guard?text=<...>` | `prompt_guard` | **$0.003** | `3000` | Deterministic (<5 ms) AI-agent safety scanner detecting prompt injection, hidden/bidi/tag Unicode spoofing, exposed API keys/private keys/JWTs, and SSRF/local URLs; returns `verdict`, `riskScore`, `findings[]`, and `sanitizedText` |
 | `GET /v1/company-enrich?domain=<domain_or_url>` | `company_enrich` | **$0.015** | `15000` | Zero-key company enrichment via live homepage HTML/headers + Cloudflare DoH: extracts company profile, OpenGraph & JSON-LD Organization metadata, hosting/CDN/framework/email/analytics tech stack, public social profiles, contact emails, key links (`/pricing`, `/about`, `/careers`, `/docs`, `/blog`), and confidence score (accepts `url` as alias) |
+| `GET /v1/polymarket-snapshot?q=<term>\|slug=<slug>[&limit=5]` | `polymarket_snapshot` | **$0.003** | `3000` | Live public Polymarket prediction market snapshot via the Gamma API (zero API key): returns title, slug, active/closed status, outcome prices & probabilities, 24h volume, total liquidity, spread, end date, and canonical Polymarket URL (up to 10 markets) |
+| `GET /v1/x402-decode?header=<base64_or_json>` | `x402_decode` | **$0.002** | `2000` | Deterministic x402 header & EIP-3009 authorization decoder/diagnostics: detects v1/v2 `PAYMENT-REQUIRED` vs `PAYMENT-SIGNATURE`/`X-PAYMENT`, parses scheme, CAIP-2 chain ID, asset, `payTo`, atomic & human-readable USDC amount, `validAfter`/`validBefore` expiry status, nonce format, and structural validation warnings/errors |
 
 ---
 
@@ -114,7 +116,7 @@ src/
   index.ts                  # Cloudflare Worker ExportedHandler<Env> entrypoint
   app.ts                    # Hono router, CORS, structured logs, paid & free routes
   lib/
-    catalog.ts              # Single source of truth for all 9 endpoints & schemas
+    catalog.ts              # Single source of truth for all 11 endpoints & schemas
     fetch.ts                # SSRF-checked redirect follower & 512 KB bounded reader
     security.ts             # SSRF guard + URL/domain/repo/EVM/tx/text validators
     x402.ts                 # x402 402 builder, Bazaar metadata, /verify & /settle client
@@ -131,6 +133,8 @@ src/
     txReceipt.ts            # /v1/tx-receipt
     promptGuard.ts          # /v1/prompt-guard
     companyEnrich.ts        # /v1/company-enrich
+    polymarketSnapshot.ts   # /v1/polymarket-snapshot
+    x402Decode.ts           # /v1/x402-decode
 test/
   app.test.ts               # Discovery, 402, facilitator verify/settle, SSRF, MCP tests
   services.test.ts          # HTML-to-Markdown, SPF/DMARC scoring, robots & cap tests

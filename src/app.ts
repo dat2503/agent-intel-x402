@@ -13,10 +13,14 @@ import {
   validateEvmAddress,
   validateGithubRepo,
   validateNonNegativeNumber,
+  validatePolymarketLimit,
+  validatePolymarketQuery,
+  validatePolymarketSlug,
   validatePromptText,
   validatePublicHttpUrl,
   validateTokenChain,
   validateTxHash,
+  validateX402HeaderInput,
   ValidationError,
 } from "./lib/security";
 import {
@@ -43,10 +47,12 @@ import { runCompanyEnrich } from "./services/companyEnrich";
 import { runDnsWhois } from "./services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "./services/githubRepoIntel";
 import { runUrlToMarkdown } from "./services/markdown";
+import { runPolymarketSnapshot } from "./services/polymarketSnapshot";
 import { runPromptGuard } from "./services/promptGuard";
 import { runSiteAudit } from "./services/siteAudit";
 import { runTokenCheck } from "./services/tokenCheck";
 import { runTxReceiptCheck } from "./services/txReceipt";
+import { runX402Decode } from "./services/x402Decode";
 import { runX402Preflight } from "./services/x402Preflight";
 
 export interface AppDependencies {
@@ -527,6 +533,66 @@ export function createApp(deps: AppDependencies = {}) {
         validateDomainOrUrl(rawInput);
       },
       () => runCompanyEnrich(rawInput!, fetcher),
+    );
+  });
+
+  // 10. GET /v1/polymarket-snapshot?q=<term>|slug=<slug>[&limit=5] — $0.003 USDC (3000)
+  app.get("/v1/polymarket-snapshot", (c) => {
+    const rawQ = c.req.query("q");
+    const rawSlug = c.req.query("slug");
+    const rawLimit = c.req.query("limit");
+    return handlePaidRoute(
+      c,
+      "/v1/polymarket-snapshot",
+      () => {
+        if (rawQ !== undefined && rawQ !== "") validatePolymarketQuery(rawQ);
+        if (rawSlug !== undefined && rawSlug !== "") validatePolymarketSlug(rawSlug);
+        if (rawLimit !== undefined && rawLimit !== "") validatePolymarketLimit(rawLimit);
+      },
+      () => {
+        const hasQ = rawQ !== undefined && rawQ.trim() !== "";
+        const hasSlug = rawSlug !== undefined && rawSlug.trim() !== "";
+        if (!hasQ && !hasSlug) {
+          throw new ValidationError(
+            "Provide at least one query parameter: `q` (search term) or `slug` (Polymarket market/event slug).",
+            "MISSING_PARAM",
+          );
+        }
+        if (hasQ) validatePolymarketQuery(rawQ!);
+        if (hasSlug) validatePolymarketSlug(rawSlug!);
+        if (rawLimit !== undefined && rawLimit !== "") validatePolymarketLimit(rawLimit);
+      },
+      () =>
+        runPolymarketSnapshot(
+          {
+            q: rawQ,
+            slug: rawSlug,
+            limit: rawLimit,
+          },
+          fetcher,
+        ),
+    );
+  });
+
+  // 11. GET /v1/x402-decode?header=<base64_or_json> — $0.002 USDC (2000)
+  app.get("/v1/x402-decode", (c) => {
+    const rawHeader = c.req.query("header");
+    return handlePaidRoute(
+      c,
+      "/v1/x402-decode",
+      () => {
+        if (rawHeader !== undefined) validateX402HeaderInput(rawHeader);
+      },
+      () => {
+        if (rawHeader === undefined || rawHeader.trim() === "") {
+          throw new ValidationError(
+            "Missing required query parameter `header`.",
+            "MISSING_PARAM",
+          );
+        }
+        validateX402HeaderInput(rawHeader);
+      },
+      () => runX402Decode(rawHeader!),
     );
   });
 

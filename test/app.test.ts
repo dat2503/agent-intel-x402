@@ -379,6 +379,58 @@ function createMockFetcher(options: {
       });
     }
 
+    // Mock Polymarket Gamma API
+    if (url.startsWith("https://gamma-api.polymarket.com/public-search")) {
+      return Response.json({
+        events: [
+          {
+            slug: "bitcoin-price-2026",
+            title: "Bitcoin Price Milestones 2026",
+            markets: [
+              {
+                id: "pm-101",
+                question: "Will Bitcoin hit $150k in 2026?",
+                slug: "will-btc-hit-150k",
+                active: true,
+                closed: false,
+                outcomes: '["Yes", "No"]',
+                outcomePrices: '["0.42", "0.58"]',
+                volume24hr: 1250000.5,
+                volumeNum: 18500000,
+                liquidityNum: 920000,
+                bestBid: 0.41,
+                bestAsk: 0.43,
+                endDate: "2026-12-31T23:59:59Z",
+              },
+            ],
+          },
+        ],
+      });
+    }
+    if (url.startsWith("https://gamma-api.polymarket.com/markets")) {
+      const parsed = new URL(url);
+      if (parsed.searchParams.get("slug") === "will-btc-hit-150k") {
+        return Response.json([
+          {
+            id: "pm-101",
+            question: "Will Bitcoin hit $150k in 2026?",
+            slug: "will-btc-hit-150k",
+            active: true,
+            closed: false,
+            outcomes: '["Yes", "No"]',
+            outcomePrices: '["0.42", "0.58"]',
+            volume24hr: 1250000.5,
+            volumeNum: 18500000,
+            liquidityNum: 920000,
+            spread: 0.02,
+            endDate: "2026-12-31T23:59:59Z",
+            events: [{ slug: "bitcoin-price-2026" }],
+          },
+        ]);
+      }
+      return Response.json([]);
+    }
+
     return new Response("Not Found", { status: 404 });
   };
 
@@ -419,7 +471,7 @@ describe("Free discovery & health endpoints", () => {
       payment: { payTo: string; network: string };
     };
     expect(json.service).toBe("agent-intel-x402");
-    expect(json.endpoints).toHaveLength(9);
+    expect(json.endpoints).toHaveLength(11);
     expect(json.payment.payTo).toBe(DEFAULT_PAY_TO);
     expect(json.payment.network).toBe(DEFAULT_NETWORK);
   });
@@ -449,6 +501,8 @@ describe("Free discovery & health endpoints", () => {
     expect(text).toContain("/v1/tx-receipt");
     expect(text).toContain("/v1/prompt-guard");
     expect(text).toContain("/v1/company-enrich");
+    expect(text).toContain("/v1/polymarket-snapshot");
+    expect(text).toContain("/v1/x402-decode");
     expect(text).toContain("/openapi.json");
     expect(text).toContain("/.well-known/x402");
     expect(text).toContain(DEFAULT_PAY_TO);
@@ -508,7 +562,7 @@ describe("Free discovery & health endpoints", () => {
     const expectedPaid: Array<{
       path: string;
       amount: string;
-      requiredParam: string;
+      requiredParam?: string;
     }> = [
       { path: "/v1/site-audit", amount: "0.01", requiredParam: "url" },
       { path: "/v1/markdown", amount: "0.005", requiredParam: "url" },
@@ -519,6 +573,8 @@ describe("Free discovery & health endpoints", () => {
       { path: "/v1/tx-receipt", amount: "0.005", requiredParam: "tx" },
       { path: "/v1/prompt-guard", amount: "0.003", requiredParam: "text" },
       { path: "/v1/company-enrich", amount: "0.015", requiredParam: "domain" },
+      { path: "/v1/polymarket-snapshot", amount: "0.003" },
+      { path: "/v1/x402-decode", amount: "0.002", requiredParam: "header" },
     ];
 
     for (const ep of expectedPaid) {
@@ -535,10 +591,12 @@ describe("Free discovery & health endpoints", () => {
       });
       expect(op.responses["200"]).toBeDefined();
       expect(op.responses["402"]).toBeDefined();
-      const param = op.parameters?.find((p) => p.name === ep.requiredParam);
-      expect(param).toBeDefined();
-      expect(param?.in).toBe("query");
-      expect(param?.required).toBe(true);
+      if (ep.requiredParam) {
+        const param = op.parameters?.find((p) => p.name === ep.requiredParam);
+        expect(param).toBeDefined();
+        expect(param?.in).toBe("query");
+        expect(param?.required).toBe(true);
+      }
     }
 
     const chainParam = spec.paths["/v1/token-check"].get.parameters?.find(
@@ -574,6 +632,8 @@ describe("Free discovery & health endpoints", () => {
       "https://api.valoire.studio/v1/tx-receipt",
       "https://api.valoire.studio/v1/prompt-guard",
       "https://api.valoire.studio/v1/company-enrich",
+      "https://api.valoire.studio/v1/polymarket-snapshot",
+      "https://api.valoire.studio/v1/x402-decode",
     ]);
     expect(typeof body.instructions).toBe("string");
     expect(body.instructions.length).toBeGreaterThan(20);
@@ -591,7 +651,7 @@ describe("Free discovery & health endpoints", () => {
     expect(notFoundBody.discovery).toContain("/.well-known/x402.json");
   });
 
-  it("GET /.well-known/agent.json and /.well-known/x402.json expose all 9 paid routes", async () => {
+  it("GET /.well-known/agent.json and /.well-known/x402.json expose all 11 paid routes", async () => {
     const agentRes = await app.request(
       "https://agent-intel.workers.dev/.well-known/agent.json",
       {},
@@ -605,7 +665,7 @@ describe("Free discovery & health endpoints", () => {
     };
     expect(agent.name).toBe("agent-intel-x402");
     expect(agent.payment.payTo).toBe(DEFAULT_PAY_TO);
-    expect(agent.skills).toHaveLength(9);
+    expect(agent.skills).toHaveLength(11);
 
     const x402Res = await app.request(
       "https://agent-intel.workers.dev/.well-known/x402.json",
@@ -620,7 +680,7 @@ describe("Free discovery & health endpoints", () => {
     };
     expect(manifest.payTo).toBe(DEFAULT_PAY_TO);
     expect(manifest.network).toBe(DEFAULT_NETWORK);
-    expect(manifest.resources).toHaveLength(9);
+    expect(manifest.resources).toHaveLength(11);
     expect(manifest.resources[0].accepts[0].extra.bazaar.discoverable).toBe(true);
   });
 
@@ -651,7 +711,7 @@ describe("Free discovery & health endpoints", () => {
     const listBody = (await listRes.json()) as {
       result: { tools: Array<{ name: string; _meta: { x402: { payTo: string; maxAmountRequired: string } } }> };
     };
-    expect(listBody.result.tools).toHaveLength(9);
+    expect(listBody.result.tools).toHaveLength(11);
     expect(listBody.result.tools.map((t) => t.name)).toEqual([
       "site_audit",
       "url_to_markdown",
@@ -662,6 +722,8 @@ describe("Free discovery & health endpoints", () => {
       "tx_receipt",
       "prompt_guard",
       "company_enrich",
+      "polymarket_snapshot",
+      "x402_decode",
     ]);
     expect(listBody.result.tools[0]._meta.x402.payTo).toBe(DEFAULT_PAY_TO);
     expect(listBody.result.tools[0]._meta.x402.maxAmountRequired).toBe("10000");
@@ -775,6 +837,14 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       path: "/v1/company-enrich?domain=example.com",
       expectedAmount: "15000",
     },
+    {
+      path: "/v1/polymarket-snapshot?q=bitcoin",
+      expectedAmount: "3000",
+    },
+    {
+      path: "/v1/x402-decode?header=eyJ4NDAyVmVyc2lvbiI6MX0=",
+      expectedAmount: "2000",
+    },
   ];
 
   for (const route of routes) {
@@ -834,7 +904,7 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
     });
   }
 
-  it("returns HTTP 402 with compact PAYMENT-REQUIRED header on bare GET, POST, and synthetic probes for all 9 paid routes", async () => {
+  it("returns HTTP 402 with compact PAYMENT-REQUIRED header on bare GET, POST, and synthetic probes for all 11 paid routes", async () => {
     const bareAndSyntheticRoutes: Array<{ path: string; expectedAmount: string }> = [
       { path: "/v1/site-audit", expectedAmount: "10000" },
       { path: "/v1/markdown", expectedAmount: "5000" },
@@ -845,7 +915,11 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       { path: "/v1/tx-receipt", expectedAmount: "5000" },
       { path: "/v1/prompt-guard", expectedAmount: "3000" },
       { path: "/v1/company-enrich", expectedAmount: "15000" },
+      { path: "/v1/polymarket-snapshot", expectedAmount: "3000" },
+      { path: "/v1/x402-decode", expectedAmount: "2000" },
       { path: "/v1/company-enrich?domain=string", expectedAmount: "15000" },
+      { path: "/v1/polymarket-snapshot?slug=string", expectedAmount: "3000" },
+      { path: "/v1/x402-decode?header=string", expectedAmount: "2000" },
       { path: "/v1/dns-whois?domain=string", expectedAmount: "5000" },
       { path: "/v1/github-repo-intel?repo=string", expectedAmount: "10000" },
       { path: "/v1/token-check?address=string", expectedAmount: "10000" },
@@ -1123,7 +1197,92 @@ describe("Facilitator verify & settle happy and rejection paths", () => {
     const ceAliasJson = (await ceAliasRes.json()) as { domain: string };
     expect(ceAliasJson.domain).toBe("example.com");
 
-    // 10. MCP tools/call with valid payment (dns_whois, prompt_guard, company_enrich)
+    // 10a. GET polymarket-snapshot by search query q
+    const pmQRes = await app.request(
+      "https://agent-intel.workers.dev/v1/polymarket-snapshot?q=bitcoin&limit=5",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(pmQRes.status).toBe(200);
+    expect(pmQRes.headers.get("x-payment-response")).toBeTruthy();
+    const pmQJson = (await pmQRes.json()) as {
+      count: number;
+      markets: Array<{
+        title: string;
+        slug: string;
+        status: string;
+        outcomes: Array<{ outcome: string; price: number; probabilityPct: number }>;
+        volume24hUsd: number;
+        liquidityUsd: number;
+        spread: number;
+        url: string;
+      }>;
+    };
+    expect(pmQJson.count).toBe(1);
+    expect(pmQJson.markets[0].slug).toBe("will-btc-hit-150k");
+    expect(pmQJson.markets[0].status).toBe("active");
+    expect(pmQJson.markets[0].outcomes[0]).toEqual({
+      outcome: "Yes",
+      price: 0.42,
+      probabilityPct: 42,
+    });
+    expect(pmQJson.markets[0].spread).toBe(0.02);
+    expect(pmQJson.markets[0].url).toBe("https://polymarket.com/event/bitcoin-price-2026");
+
+    // 10b. GET polymarket-snapshot by slug
+    const pmSlugRes = await app.request(
+      "https://agent-intel.workers.dev/v1/polymarket-snapshot?slug=will-btc-hit-150k",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(pmSlugRes.status).toBe(200);
+    const pmSlugJson = (await pmSlugRes.json()) as { count: number };
+    expect(pmSlugJson.count).toBe(1);
+
+    // 11. GET x402-decode with real base64 PAYMENT-REQUIRED fixture
+    const samplePrHeader = btoa(
+      JSON.stringify({
+        x402Version: 1,
+        error: "Payment Required",
+        accepts: [
+          {
+            scheme: "exact",
+            network: DEFAULT_NETWORK,
+            maxAmountRequired: "3000",
+            resource: "https://api.valoire.studio/v1/polymarket-snapshot",
+            payTo: DEFAULT_PAY_TO,
+            asset: DEFAULT_USDC_ADDRESS,
+            maxTimeoutSeconds: 60,
+            extra: { name: "USD Coin", version: "2" },
+          },
+        ],
+      }),
+    );
+    const decRes = await app.request(
+      `https://agent-intel.workers.dev/v1/x402-decode?header=${encodeURIComponent(samplePrHeader)}`,
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(decRes.status).toBe(200);
+    expect(decRes.headers.get("x-payment-response")).toBeTruthy();
+    const decJson = (await decRes.json()) as {
+      valid: boolean;
+      format: string;
+      scheme: string;
+      chain: { chainId: number; isBaseMainnet: boolean };
+      amount: { atomic: string; usdc: number };
+      isNativeBaseUsdc: boolean;
+    };
+    expect(decJson.valid).toBe(true);
+    expect(decJson.format).toBe("payment_required_v1");
+    expect(decJson.scheme).toBe("exact");
+    expect(decJson.chain.chainId).toBe(8453);
+    expect(decJson.chain.isBaseMainnet).toBe(true);
+    expect(decJson.amount.atomic).toBe("3000");
+    expect(decJson.amount.usdc).toBe(0.003);
+    expect(decJson.isNativeBaseUsdc).toBe(true);
+
+    // 12. MCP tools/call with valid payment (dns_whois, prompt_guard, company_enrich, polymarket_snapshot, x402_decode)
     const mcpRes = await app.request(
       "https://agent-intel.workers.dev/mcp",
       {
@@ -1198,9 +1357,56 @@ describe("Facilitator verify & settle happy and rejection paths", () => {
     expect(mcpCeJson.result.structuredContent.domain).toBe("example.com");
     expect(mcpCeJson.result.structuredContent.website.reachable).toBe(true);
 
+    const mcpPmRes = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-PAYMENT": paymentHeader,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 45,
+          method: "tools/call",
+          params: { name: "polymarket_snapshot", arguments: { q: "bitcoin", limit: 3 } },
+        }),
+      },
+      TEST_ENV,
+    );
+    expect(mcpPmRes.status).toBe(200);
+    const mcpPmJson = (await mcpPmRes.json()) as {
+      result: { structuredContent: { count: number } };
+    };
+    expect(mcpPmJson.result.structuredContent.count).toBe(1);
+
+    const mcpDecRes = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-PAYMENT": paymentHeader,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 46,
+          method: "tools/call",
+          params: { name: "x402_decode", arguments: { header: samplePrHeader } },
+        }),
+      },
+      TEST_ENV,
+    );
+    expect(mcpDecRes.status).toBe(200);
+    const mcpDecJson = (await mcpDecRes.json()) as {
+      result: { structuredContent: { valid: boolean; format: string } };
+    };
+    expect(mcpDecJson.result.structuredContent.valid).toBe(true);
+    expect(mcpDecJson.result.structuredContent.format).toBe("payment_required_v1");
+
     // Facilitator verify and settle were invoked
-    expect(calls.filter((u) => u.endsWith("/verify")).length).toBe(14);
-    expect(calls.filter((u) => u.endsWith("/settle")).length).toBe(14);
+    expect(calls.filter((u) => u.endsWith("/verify")).length).toBe(19);
+    expect(calls.filter((u) => u.endsWith("/settle")).length).toBe(19);
   });
 
   it("rejects malformed payment header with HTTP 402", async () => {
@@ -1396,5 +1602,34 @@ describe("SSRF & input validation guards", () => {
       TEST_ENV,
     );
     expect(ssrfRedirectCompany.status).toBe(400);
+
+    // Validation on /v1/polymarket-snapshot & /v1/x402-decode
+    const badPmSlug = await app.request(
+      `https://agent-intel.workers.dev/v1/polymarket-snapshot?slug=${encodeURIComponent("../etc/passwd")}`,
+      { headers: paymentHeaders },
+      TEST_ENV,
+    );
+    expect(badPmSlug.status).toBe(400);
+
+    const badPmLimit = await app.request(
+      "https://agent-intel.workers.dev/v1/polymarket-snapshot?q=bitcoin&limit=99",
+      { headers: paymentHeaders },
+      TEST_ENV,
+    );
+    expect(badPmLimit.status).toBe(400);
+
+    const missingPmParams = await app.request(
+      "https://agent-intel.workers.dev/v1/polymarket-snapshot",
+      { headers: paymentHeaders },
+      TEST_ENV,
+    );
+    expect(missingPmParams.status).toBe(400);
+
+    const missingDecodeHeader = await app.request(
+      "https://agent-intel.workers.dev/v1/x402-decode",
+      { headers: paymentHeaders },
+      TEST_ENV,
+    );
+    expect(missingDecodeHeader.status).toBe(400);
   });
 });

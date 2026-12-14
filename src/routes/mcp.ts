@@ -13,10 +13,14 @@ import {
   validateEvmAddress,
   validateGithubRepo,
   validateNonNegativeNumber,
+  validatePolymarketLimit,
+  validatePolymarketQuery,
+  validatePolymarketSlug,
   validatePromptText,
   validatePublicHttpUrl,
   validateTokenChain,
   validateTxHash,
+  validateX402HeaderInput,
   ValidationError,
 } from "../lib/security";
 import {
@@ -32,10 +36,12 @@ import { runCompanyEnrich } from "../services/companyEnrich";
 import { runDnsWhois } from "../services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "../services/githubRepoIntel";
 import { runUrlToMarkdown } from "../services/markdown";
+import { runPolymarketSnapshot } from "../services/polymarketSnapshot";
 import { runPromptGuard } from "../services/promptGuard";
 import { runSiteAudit } from "../services/siteAudit";
 import { runTokenCheck } from "../services/tokenCheck";
 import { runTxReceiptCheck } from "../services/txReceipt";
+import { runX402Decode } from "../services/x402Decode";
 import { runX402Preflight } from "../services/x402Preflight";
 
 interface JsonRpcRequest {
@@ -236,6 +242,56 @@ function validateToolArguments(
       validateDomainOrUrl(rawInput);
       return;
     }
+    case "polymarket_snapshot": {
+      const rawQ = args.q;
+      const rawSlug = args.slug;
+      const rawLimit = args.limit;
+      const hasQ = rawQ !== undefined && rawQ !== null && rawQ !== "";
+      const hasSlug = rawSlug !== undefined && rawSlug !== null && rawSlug !== "";
+
+      if (hasQ) {
+        if (typeof rawQ !== "string") {
+          throw new ValidationError("Argument `q` must be a string.", "INVALID_QUERY");
+        }
+        validatePolymarketQuery(rawQ);
+      }
+      if (hasSlug) {
+        if (typeof rawSlug !== "string") {
+          throw new ValidationError("Argument `slug` must be a string.", "INVALID_SLUG");
+        }
+        validatePolymarketSlug(rawSlug);
+      }
+      if (rawLimit !== undefined && rawLimit !== null && rawLimit !== "") {
+        if (typeof rawLimit !== "number" && typeof rawLimit !== "string") {
+          throw new ValidationError(
+            "Argument `limit` must be an integer between 1 and 10.",
+            "INVALID_LIMIT",
+          );
+        }
+        validatePolymarketLimit(rawLimit);
+      }
+      if (requireAll && !hasQ && !hasSlug) {
+        throw new ValidationError(
+          "Provide at least one argument: `q` (search term) or `slug` (Polymarket market/event slug).",
+          "MISSING_PARAM",
+        );
+      }
+      return;
+    }
+    case "x402_decode": {
+      const rawHeader = args.header;
+      if (rawHeader === undefined || rawHeader === null || rawHeader === "") {
+        if (requireAll) {
+          throw new ValidationError("Missing required argument `header`.", "MISSING_PARAM");
+        }
+        return;
+      }
+      if (typeof rawHeader !== "string") {
+        throw new ValidationError("Argument `header` must be a string.", "INVALID_INPUT");
+      }
+      validateX402HeaderInput(rawHeader);
+      return;
+    }
   }
 }
 
@@ -286,6 +342,20 @@ async function executeTool(
           : String(args.url ?? "");
       return runCompanyEnrich(target, fetcher);
     }
+    case "polymarket_snapshot":
+      return runPolymarketSnapshot(
+        {
+          q: typeof args.q === "string" ? args.q : undefined,
+          slug: typeof args.slug === "string" ? args.slug : undefined,
+          limit:
+            typeof args.limit === "number" || typeof args.limit === "string"
+              ? args.limit
+              : undefined,
+        },
+        fetcher,
+      );
+    case "x402_decode":
+      return runX402Decode(String(args.header));
   }
 }
 
