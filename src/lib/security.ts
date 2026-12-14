@@ -367,6 +367,55 @@ export function validateDomain(rawDomain: string): string {
   return domain;
 }
 
+export function validateDomainOrUrl(rawInput: string): {
+  domain: string;
+  homepageUrl: string;
+} {
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed.length > 2048) {
+    throw new ValidationError(
+      "Query parameter `domain` (or `url`) must be a valid public domain or http/https URL.",
+      "INVALID_DOMAIN",
+    );
+  }
+
+  let hostname: string;
+
+  if (trimmed.includes("://")) {
+    const parsed = validatePublicHttpUrl(trimmed);
+    hostname = parsed.hostname;
+  } else if (/^(javascript|data|file|ftp|gopher|ws|wss|mailto):/i.test(trimmed)) {
+    throw new ValidationError(
+      `Unsupported URL scheme in "${rawInput}".`,
+      "SSRF_BLOCKED",
+    );
+  } else if (/[/?#:\s@]/.test(trimmed)) {
+    if (/\s/.test(trimmed)) {
+      throw new ValidationError(
+        `Invalid domain or URL "${rawInput}".`,
+        "INVALID_DOMAIN",
+      );
+    }
+    const parsed = validatePublicHttpUrl(`https://${trimmed}`);
+    hostname = parsed.hostname;
+  } else {
+    assertPublicHostname(trimmed);
+    hostname = trimmed;
+  }
+
+  let cleanHost = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  const labels = cleanHost.split(".");
+  if (labels.length >= 3 && labels[0] === "www") {
+    cleanHost = labels.slice(1).join(".");
+  }
+
+  const domain = validateDomain(cleanHost);
+  return {
+    domain,
+    homepageUrl: `https://${domain}/`,
+  };
+}
+
 export function validateGithubRepo(rawRepo: string): { owner: string; repo: string; fullName: string } {
   const cleaned = rawRepo.trim().replace(/^\/+|\/+$/g, "");
   const parts = cleaned.split("/");

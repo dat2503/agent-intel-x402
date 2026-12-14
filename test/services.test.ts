@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_PAY_TO, DEFAULT_USDC_ADDRESS } from "../src/lib/catalog";
 import { readBodyBounded, type FetchLike } from "../src/lib/fetch";
+import { validateDomainOrUrl, ValidationError } from "../src/lib/security";
+import {
+  detectTechStack,
+  extractContactEmails,
+  extractJsonLdOrganization,
+  extractKeyLinks,
+  extractSocialProfiles,
+  runCompanyEnrich,
+} from "../src/services/companyEnrich";
 import {
   computeEmailSecurityScore,
   parseDmarcRecords,
@@ -383,5 +392,274 @@ describe("prompt-guard service", () => {
     expect(res.riskScore).toBe(100);
     expect(res.findings.some((f) => f.category === "prompt_injection")).toBe(true);
     expect(res.findings.some((f) => f.category === "suspicious_url")).toBe(true);
+  });
+});
+
+describe("company-enrich service", () => {
+  it("normalizes domains and URLs cleanly and rejects SSRF/invalid inputs", () => {
+    expect(validateDomainOrUrl("valoire.studio")).toEqual({
+      domain: "valoire.studio",
+      homepageUrl: "https://valoire.studio/",
+    });
+    expect(validateDomainOrUrl("WWW.Stripe.COM")).toEqual({
+      domain: "stripe.com",
+      homepageUrl: "https://stripe.com/",
+    });
+    expect(validateDomainOrUrl("https://www.stripe.com/pricing?utm=1")).toEqual({
+      domain: "stripe.com",
+      homepageUrl: "https://stripe.com/",
+    });
+    expect(validateDomainOrUrl("http://api.valoire.studio/health")).toEqual({
+      domain: "api.valoire.studio",
+      homepageUrl: "https://api.valoire.studio/",
+    });
+    expect(validateDomainOrUrl("acme.io/about")).toEqual({
+      domain: "acme.io",
+      homepageUrl: "https://acme.io/",
+    });
+
+    const blockedInputs = [
+      "localhost",
+      "http://localhost:8080/secret",
+      "127.0.0.1",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://[::1]/",
+      "metadata.google.internal",
+      "internal.local",
+      "ftp://example.com",
+      "file:///etc/passwd",
+      "http://user:pass@example.com",
+      "2130706433",
+      "bad..com",
+      "",
+    ];
+    for (const bad of blockedInputs) {
+      expect(() => validateDomainOrUrl(bad)).toThrow(ValidationError);
+    }
+  });
+
+  it("extracts JSON-LD Organization, tech stack, socials, emails, key links, and confidence", async () => {
+    const mockFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url === "https://acme.example/" || url === "https://acme.example") {
+        return new Response(
+          `<!doctype html>
+          <html lang="en">
+            <head>
+              <title>Acme AI | Autonomous Cloud Platform</title>
+              <meta name="description" content="Acme AI builds developer infrastructure." />
+              <meta property="og:title" content="Acme AI" />
+              <meta property="og:site_name" content="Acme AI" />
+              <meta property="og:image" content="/og-image.png" />
+              <link rel="icon" href="/favicon.ico" />
+              <script type="application/ld+json">
+                {
+                  "@context": "https://schema.org",
+                  "@graph": [
+                    { "@type": "WebSite", "name": "Acme Site" },
+                    {
+                      "@type": "Corporation",
+                      "name": "Acme AI Inc.",
+                      "legalName": "Acme AI Incorporated",
+                      "description": "Enterprise AI infrastructure.",
+                      "url": "https://acme.example",
+                      "logo": { "@type": "ImageObject", "url": "/logo.svg" },
+                      "foundingDate": "2022-05-01",
+                      "sameAs": [
+                        "https://www.linkedin.com/company/acme-ai/",
+                        "https://x.com/acme_ai?s=20"
+                      ]
+                    }
+                  ]
+                }
+              </script>
+              <script src="/_next/static/chunks/main.js"></script>
+              <script src="https://js.stripe.com/v3/"></script>
+              <script src="https://us.i.posthog.com/static/array.js"></script>
+              <script src="https://www.googletagmanager.com/gtag/js?id=G-ABC123456"></script>
+              <script>const ignored = "secret@sentry.io"; const img = "hero@2x.png";</script>
+            </head>
+            <body>
+              <nav>
+                <a href="/pricing">Pricing</a>
+                <a href="/about-us">About</a>
+                <a href="/careers">Careers</a>
+                <a href="https://docs.acme.example/">Docs</a>
+                <a href="/blog">Blog</a>
+              </nav>
+              <main>
+                <p>Contact us at <a href="mailto:hello@acme.example?subject=Hi">hello@acme.example</a> or sales@acme.example.</p>
+                <a href="https://github.com/acme-ai">GitHub</a>
+                <a href="https://discord.gg/acmeai">Discord</a>
+                <a href="https://www.youtube.com/@acmeai">YouTube</a>
+                <a href="https://x.com/intent/tweet?text=hi">Share</a>
+              </main>
+            </body>
+          </html>`,
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              Server: "cloudflare",
+              "CF-Ray": "99999-SJC",
+              "x-vercel-id": "sfo1::1234",
+            },
+          },
+        );
+      }
+
+      if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+        const parsed = new URL(url);
+        const type = parsed.searchParams.get("type");
+        if (type === "A") {
+          return Response.json({ Status: 0, Answer: [{ name: "acme.example", type: 1, TTL: 300, data: "104.18.1.1" }] });
+        }
+        if (type === "NS") {
+          return Response.json({ Status: 0, Answer: [{ name: "acme.example", type: 2, TTL: 300, data: "aria.ns.cloudflare.com." }] });
+        }
+        if (type === "MX") {
+          return Response.json({ Status: 0, Answer: [{ name: "acme.example", type: 15, TTL: 300, data: "1 aspmx.l.google.com." }] });
+        }
+        if (type === "TXT") {
+          return Response.json({
+            Status: 0,
+            Answer: [
+              {
+                name: "acme.example",
+                type: 16,
+                TTL: 300,
+                data: '"v=spf1 include:_spf.google.com include:spf.mtasv.net include:sendgrid.net -all"',
+              },
+            ],
+          });
+        }
+        return Response.json({ Status: 0, Answer: [] });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const report = await runCompanyEnrich("https://www.acme.example/pricing", mockFetch);
+    expect(report.domain).toBe("acme.example");
+    expect(report.company.name).toBe("Acme AI Inc.");
+    expect(report.company.description).toBe("Enterprise AI infrastructure.");
+    expect(report.company.logo).toBe("https://acme.example/logo.svg");
+    expect(report.company.foundingDate).toBe("2022-05-01");
+    expect(report.jsonLdOrganization?.type).toBe("Corporation");
+    expect(report.jsonLdOrganization?.legalName).toBe("Acme AI Incorporated");
+    expect(report.website.reachable).toBe(true);
+    expect(report.website.title).toBe("Acme AI | Autonomous Cloud Platform");
+    expect(report.website.favicon).toBe("https://acme.example/favicon.ico");
+
+    expect(report.techStack.hostingCdn).toEqual(expect.arrayContaining(["Cloudflare", "Vercel"]));
+    expect(report.techStack.frameworks).toEqual(expect.arrayContaining(["Next.js", "React"]));
+    expect(report.techStack.emailProviders).toEqual(
+      expect.arrayContaining(["Google Workspace", "Postmark", "SendGrid"]),
+    );
+    expect(report.techStack.marketingAnalyticsPayments).toEqual(
+      expect.arrayContaining(["Stripe", "PostHog", "GA4"]),
+    );
+
+    expect(report.socialProfiles.linkedin).toBe("https://www.linkedin.com/company/acme-ai");
+    expect(report.socialProfiles.twitter).toBe("https://x.com/acme_ai");
+    expect(report.socialProfiles.github).toBe("https://github.com/acme-ai");
+    expect(report.socialProfiles.discord).toBe("https://discord.gg/acmeai");
+    expect(report.socialProfiles.youtube).toBe("https://www.youtube.com/@acmeai");
+
+    expect(report.contactEmails).toEqual(["hello@acme.example", "sales@acme.example"]);
+
+    expect(report.keyLinks).toEqual({
+      pricing: "https://acme.example/pricing",
+      about: "https://acme.example/about-us",
+      careers: "https://acme.example/careers",
+      docs: "https://docs.acme.example",
+      blog: "https://acme.example/blog",
+    });
+
+    expect(report.confidence.score).toBe(100);
+    expect(report.confidence.level).toBe("high");
+    expect(Number.isNaN(Date.parse(report.enrichedAt))).toBe(false);
+  });
+
+  it("detects broad tech stack providers across HTML, headers, and DNS", () => {
+    const stack1 = detectTechStack({
+      html: `
+        <meta name="generator" content="Astro v4" />
+        <script src="https://js.hs-scripts.com/123.js"></script>
+        <script src="https://widget.intercom.io/widget/abc"></script>
+        <script src="https://cdn.segment.com/analytics.js/v1/key/analytics.min.js"></script>
+        <script src="https://client.crisp.chat/l.js"></script>
+        <script src="https://static.zdassets.com/ekr/snippet.js"></script>
+        <script src="https://cdn.mxpnl.com/libs/mixpanel-2-latest.min.js"></script>
+        <script src="https://plausible.io/js/script.js"></script>
+      `,
+      headers: new Headers({
+        "x-nf-request-id": "nf-1",
+        "x-amz-cf-id": "aws-1",
+        "x-fastly-request-id": "fastly-1",
+      }),
+      mx: ["10 acme-com.mail.protection.outlook.com.", "10 mail.protonmail.ch."],
+      txt: ["v=spf1 include:zoho.com include:spf.messagingengine.com include:amazonses.com ~all"],
+      ns: [],
+      cname: [],
+    });
+
+    expect(stack1.hostingCdn).toEqual(expect.arrayContaining(["Netlify", "AWS", "Fastly"]));
+    expect(stack1.frameworks).toContain("Astro");
+    expect(stack1.emailProviders).toEqual(
+      expect.arrayContaining(["Microsoft 365", "Proton", "Zoho", "Fastmail", "Amazon SES"]),
+    );
+    expect(stack1.marketingAnalyticsPayments).toEqual(
+      expect.arrayContaining([
+        "HubSpot",
+        "Intercom",
+        "Segment",
+        "Crisp",
+        "Zendesk",
+        "Mixpanel",
+        "Plausible",
+      ]),
+    );
+
+    const stack2 = detectTechStack({
+      html: `
+        <div data-wf-site="123" data-framer-hydrate="true">
+          <img src="https://cdn.shopify.com/s/files/1/logo.png" />
+          <link rel="stylesheet" href="/wp-content/themes/main/style.css" />
+          <script src="/_nuxt/entry.js"></script>
+        </div>
+      `,
+      headers: new Headers({ "x-ghost-cache-status": "HIT" }),
+      mx: [],
+      txt: [],
+      ns: [],
+      cname: [],
+    });
+
+    expect(stack2.hostingCdn).toEqual(
+      expect.arrayContaining(["Shopify", "Webflow", "Framer", "WordPress", "Ghost"]),
+    );
+    expect(stack2.frameworks).toContain("Nuxt");
+  });
+
+  it("extracts helpers cleanly and degrades gracefully when homepage fetch fails", async () => {
+    expect(extractJsonLdOrganization("<p>no ld</p>", "https://x.example")).toBeNull();
+    expect(extractContactEmails("<p>no emails</p>")).toEqual([]);
+    expect(extractSocialProfiles("<p>none</p>", "https://x.example").all).toEqual([]);
+    expect(extractKeyLinks("<p>none</p>", "https://x.example", "x.example").pricing).toBeNull();
+
+    const failingFetch: FetchLike = async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+        return Response.json({ Status: 0, Answer: [] });
+      }
+      throw new Error("connection refused");
+    };
+
+    const res = await runCompanyEnrich("offline.example", failingFetch);
+    expect(res.website.reachable).toBe(false);
+    expect(res.website.error).toContain("connection refused");
+    expect(res.confidence.level).toBe("low");
+    expect(res.confidence.score).toBe(0);
   });
 });

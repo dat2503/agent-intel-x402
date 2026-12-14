@@ -6,7 +6,8 @@ export type ToolId =
   | "token_check"
   | "x402_preflight"
   | "tx_receipt"
-  | "prompt_guard";
+  | "prompt_guard"
+  | "company_enrich";
 
 export interface PaidEndpointSpec {
   id: ToolId;
@@ -364,6 +365,54 @@ export const PAID_ENDPOINTS: readonly PaidEndpointSpec[] = [
         findings: { type: "array" },
         sanitizedText: { type: "string" },
         stats: { type: "object" },
+      },
+    },
+  },
+  {
+    id: "company_enrich",
+    name: "Company & Domain Enrichment",
+    path: "/v1/company-enrich",
+    method: "GET",
+    priceUsd: "$0.015",
+    maxAmountRequired: "15000",
+    description:
+      "Enriches a company domain or URL using live homepage HTML, headers, and Cloudflare DoH: extracts company profile, OpenGraph & JSON-LD Organization metadata, hosting/CDN/framework/email/analytics tech stack, public social profiles, contact emails, key links (/pricing, /about, /careers, /docs, /blog), and confidence score.",
+    exampleQuery: "?domain=valoire.studio",
+    inputSchema: {
+      type: "object",
+      properties: {
+        domain: {
+          type: "string",
+          description:
+            "Public company domain or URL (e.g. stripe.com or https://www.stripe.com/pricing). Alias: `url`.",
+        },
+        url: {
+          type: "string",
+          format: "uri",
+          description: "Optional alias for `domain` accepting a full http/https URL or domain.",
+        },
+      },
+      required: ["domain"],
+      additionalProperties: false,
+    },
+    outputDescription:
+      "Structured JSON company profile with metadata, jsonLdOrganization, techStack (hostingCdn, frameworks, emailProviders, marketingAnalyticsPayments), socialProfiles, contactEmails, keyLinks, dns, confidence, signals, and enrichedAt timestamp.",
+    outputSchema: {
+      type: "object",
+      properties: {
+        domain: { type: "string" },
+        requestedInput: { type: "string" },
+        company: { type: "object" },
+        website: { type: "object" },
+        jsonLdOrganization: { type: ["object", "null"] },
+        techStack: { type: "object" },
+        socialProfiles: { type: "object" },
+        contactEmails: { type: "array", items: { type: "string" } },
+        keyLinks: { type: "object" },
+        dns: { type: "object" },
+        confidence: { type: "object" },
+        signals: { type: "object" },
+        enrichedAt: { type: "string" },
       },
     },
   },

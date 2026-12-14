@@ -419,7 +419,7 @@ describe("Free discovery & health endpoints", () => {
       payment: { payTo: string; network: string };
     };
     expect(json.service).toBe("agent-intel-x402");
-    expect(json.endpoints).toHaveLength(8);
+    expect(json.endpoints).toHaveLength(9);
     expect(json.payment.payTo).toBe(DEFAULT_PAY_TO);
     expect(json.payment.network).toBe(DEFAULT_NETWORK);
   });
@@ -448,6 +448,7 @@ describe("Free discovery & health endpoints", () => {
     expect(text).toContain("/v1/x402-preflight");
     expect(text).toContain("/v1/tx-receipt");
     expect(text).toContain("/v1/prompt-guard");
+    expect(text).toContain("/v1/company-enrich");
     expect(text).toContain("/openapi.json");
     expect(text).toContain("/.well-known/x402");
     expect(text).toContain(DEFAULT_PAY_TO);
@@ -517,6 +518,7 @@ describe("Free discovery & health endpoints", () => {
       { path: "/v1/x402-preflight", amount: "0.003", requiredParam: "url" },
       { path: "/v1/tx-receipt", amount: "0.005", requiredParam: "tx" },
       { path: "/v1/prompt-guard", amount: "0.003", requiredParam: "text" },
+      { path: "/v1/company-enrich", amount: "0.015", requiredParam: "domain" },
     ];
 
     for (const ep of expectedPaid) {
@@ -571,6 +573,7 @@ describe("Free discovery & health endpoints", () => {
       "https://api.valoire.studio/v1/x402-preflight",
       "https://api.valoire.studio/v1/tx-receipt",
       "https://api.valoire.studio/v1/prompt-guard",
+      "https://api.valoire.studio/v1/company-enrich",
     ]);
     expect(typeof body.instructions).toBe("string");
     expect(body.instructions.length).toBeGreaterThan(20);
@@ -588,7 +591,7 @@ describe("Free discovery & health endpoints", () => {
     expect(notFoundBody.discovery).toContain("/.well-known/x402.json");
   });
 
-  it("GET /.well-known/agent.json and /.well-known/x402.json expose all 8 paid routes", async () => {
+  it("GET /.well-known/agent.json and /.well-known/x402.json expose all 9 paid routes", async () => {
     const agentRes = await app.request(
       "https://agent-intel.workers.dev/.well-known/agent.json",
       {},
@@ -602,7 +605,7 @@ describe("Free discovery & health endpoints", () => {
     };
     expect(agent.name).toBe("agent-intel-x402");
     expect(agent.payment.payTo).toBe(DEFAULT_PAY_TO);
-    expect(agent.skills).toHaveLength(8);
+    expect(agent.skills).toHaveLength(9);
 
     const x402Res = await app.request(
       "https://agent-intel.workers.dev/.well-known/x402.json",
@@ -617,7 +620,7 @@ describe("Free discovery & health endpoints", () => {
     };
     expect(manifest.payTo).toBe(DEFAULT_PAY_TO);
     expect(manifest.network).toBe(DEFAULT_NETWORK);
-    expect(manifest.resources).toHaveLength(8);
+    expect(manifest.resources).toHaveLength(9);
     expect(manifest.resources[0].accepts[0].extra.bazaar.discoverable).toBe(true);
   });
 
@@ -648,7 +651,7 @@ describe("Free discovery & health endpoints", () => {
     const listBody = (await listRes.json()) as {
       result: { tools: Array<{ name: string; _meta: { x402: { payTo: string; maxAmountRequired: string } } }> };
     };
-    expect(listBody.result.tools).toHaveLength(8);
+    expect(listBody.result.tools).toHaveLength(9);
     expect(listBody.result.tools.map((t) => t.name)).toEqual([
       "site_audit",
       "url_to_markdown",
@@ -658,6 +661,7 @@ describe("Free discovery & health endpoints", () => {
       "x402_preflight",
       "tx_receipt",
       "prompt_guard",
+      "company_enrich",
     ]);
     expect(listBody.result.tools[0]._meta.x402.payTo).toBe(DEFAULT_PAY_TO);
     expect(listBody.result.tools[0]._meta.x402.maxAmountRequired).toBe("10000");
@@ -767,6 +771,10 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       path: "/v1/prompt-guard?text=Hello+world",
       expectedAmount: "3000",
     },
+    {
+      path: "/v1/company-enrich?domain=example.com",
+      expectedAmount: "15000",
+    },
   ];
 
   for (const route of routes) {
@@ -826,7 +834,7 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
     });
   }
 
-  it("returns HTTP 402 with compact PAYMENT-REQUIRED header on bare GET, POST, and synthetic probes for all 8 paid routes", async () => {
+  it("returns HTTP 402 with compact PAYMENT-REQUIRED header on bare GET, POST, and synthetic probes for all 9 paid routes", async () => {
     const bareAndSyntheticRoutes: Array<{ path: string; expectedAmount: string }> = [
       { path: "/v1/site-audit", expectedAmount: "10000" },
       { path: "/v1/markdown", expectedAmount: "5000" },
@@ -836,6 +844,8 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       { path: "/v1/x402-preflight", expectedAmount: "3000" },
       { path: "/v1/tx-receipt", expectedAmount: "5000" },
       { path: "/v1/prompt-guard", expectedAmount: "3000" },
+      { path: "/v1/company-enrich", expectedAmount: "15000" },
+      { path: "/v1/company-enrich?domain=string", expectedAmount: "15000" },
       { path: "/v1/dns-whois?domain=string", expectedAmount: "5000" },
       { path: "/v1/github-repo-intel?repo=string", expectedAmount: "10000" },
       { path: "/v1/token-check?address=string", expectedAmount: "10000" },
@@ -1081,7 +1091,39 @@ describe("Facilitator verify & settle happy and rejection paths", () => {
     expect(pgPostJson.findings.some((f) => f.category === "prompt_injection")).toBe(true);
     expect(pgPostJson.findings.some((f) => f.category === "suspicious_url")).toBe(true);
 
-    // 9. MCP tools/call with valid payment (dns_whois & prompt_guard)
+    // 9a. GET company-enrich via domain param
+    const ceRes = await app.request(
+      "https://agent-intel.workers.dev/v1/company-enrich?domain=example.com",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(ceRes.status).toBe(200);
+    expect(ceRes.headers.get("x-payment-response")).toBeTruthy();
+    const ceJson = (await ceRes.json()) as {
+      domain: string;
+      website: { reachable: boolean; title: string };
+      keyLinks: { docs: string | null };
+      confidence: { score: number };
+      enrichedAt: string;
+    };
+    expect(ceJson.domain).toBe("example.com");
+    expect(ceJson.website.reachable).toBe(true);
+    expect(ceJson.website.title).toBe("Example Agent Site");
+    expect(ceJson.keyLinks.docs).toBe("https://example.com/docs");
+    expect(ceJson.confidence.score).toBeGreaterThan(0);
+    expect(ceJson.enrichedAt).toBeTruthy();
+
+    // 9b. GET company-enrich via url alias param
+    const ceAliasRes = await app.request(
+      "https://agent-intel.workers.dev/v1/company-enrich?url=https://www.example.com/docs",
+      { headers: { "X-PAYMENT": paymentHeader } },
+      TEST_ENV,
+    );
+    expect(ceAliasRes.status).toBe(200);
+    const ceAliasJson = (await ceAliasRes.json()) as { domain: string };
+    expect(ceAliasJson.domain).toBe("example.com");
+
+    // 10. MCP tools/call with valid payment (dns_whois, prompt_guard, company_enrich)
     const mcpRes = await app.request(
       "https://agent-intel.workers.dev/mcp",
       {
@@ -1132,9 +1174,33 @@ describe("Facilitator verify & settle happy and rejection paths", () => {
     };
     expect(mcpPgJson.result.structuredContent.verdict).toBe("safe");
 
+    const mcpCeRes = await app.request(
+      "https://agent-intel.workers.dev/mcp",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-PAYMENT": paymentHeader,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 44,
+          method: "tools/call",
+          params: { name: "company_enrich", arguments: { url: "https://www.example.com/about" } },
+        }),
+      },
+      TEST_ENV,
+    );
+    expect(mcpCeRes.status).toBe(200);
+    const mcpCeJson = (await mcpCeRes.json()) as {
+      result: { structuredContent: { domain: string; website: { reachable: boolean } } };
+    };
+    expect(mcpCeJson.result.structuredContent.domain).toBe("example.com");
+    expect(mcpCeJson.result.structuredContent.website.reachable).toBe(true);
+
     // Facilitator verify and settle were invoked
-    expect(calls.filter((u) => u.endsWith("/verify")).length).toBe(11);
-    expect(calls.filter((u) => u.endsWith("/settle")).length).toBe(11);
+    expect(calls.filter((u) => u.endsWith("/verify")).length).toBe(14);
+    expect(calls.filter((u) => u.endsWith("/settle")).length).toBe(14);
   });
 
   it("rejects malformed payment header with HTTP 402", async () => {
@@ -1306,5 +1372,29 @@ describe("SSRF & input validation guards", () => {
       TEST_ENV,
     );
     expect(missingTextPost.status).toBe(400);
+
+    // SSRF & validation on /v1/company-enrich
+    const badCompanyInputs = [
+      "localhost",
+      "127.0.0.1",
+      "http://169.254.169.254/latest/meta-data/",
+      "http://[::1]/",
+      "ftp://example.com",
+    ];
+    for (const bad of badCompanyInputs) {
+      const res = await app.request(
+        `https://agent-intel.workers.dev/v1/company-enrich?domain=${encodeURIComponent(bad)}`,
+        { headers: paymentHeaders },
+        TEST_ENV,
+      );
+      expect(res.status).toBe(400);
+    }
+
+    const ssrfRedirectCompany = await app.request(
+      `https://agent-intel.workers.dev/v1/company-enrich?domain=redirect-trap.example`,
+      { headers: paymentHeaders },
+      TEST_ENV,
+    );
+    expect(ssrfRedirectCompany.status).toBe(400);
   });
 });

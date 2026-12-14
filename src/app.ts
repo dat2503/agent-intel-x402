@@ -9,6 +9,7 @@ import {
 import type { FetchLike } from "./lib/fetch";
 import {
   validateDomain,
+  validateDomainOrUrl,
   validateEvmAddress,
   validateGithubRepo,
   validateNonNegativeNumber,
@@ -38,6 +39,7 @@ import {
   resolveRequestOrigin,
 } from "./routes/discovery";
 import { handleMcpRequest } from "./routes/mcp";
+import { runCompanyEnrich } from "./services/companyEnrich";
 import { runDnsWhois } from "./services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "./services/githubRepoIntel";
 import { runUrlToMarkdown } from "./services/markdown";
@@ -501,6 +503,30 @@ export function createApp(deps: AppDependencies = {}) {
       },
       () => runPromptGuard(resolvedText!),
       "POST",
+    );
+  });
+
+  // 9. GET /v1/company-enrich?domain=<domain_or_url> (alias: url) — $0.015 USDC (15000)
+  app.get("/v1/company-enrich", (c) => {
+    const rawDomain = c.req.query("domain");
+    const rawUrl = c.req.query("url");
+    const rawInput = rawDomain ?? rawUrl;
+    return handlePaidRoute(
+      c,
+      "/v1/company-enrich",
+      () => {
+        if (rawInput !== undefined) validateDomainOrUrl(rawInput);
+      },
+      () => {
+        if (!rawInput) {
+          throw new ValidationError(
+            "Missing required query parameter `domain` (or alias `url`).",
+            "MISSING_PARAM",
+          );
+        }
+        validateDomainOrUrl(rawInput);
+      },
+      () => runCompanyEnrich(rawInput!, fetcher),
     );
   });
 

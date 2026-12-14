@@ -9,6 +9,7 @@ import {
 import type { FetchLike } from "../lib/fetch";
 import {
   validateDomain,
+  validateDomainOrUrl,
   validateEvmAddress,
   validateGithubRepo,
   validateNonNegativeNumber,
@@ -27,6 +28,7 @@ import {
   type RuntimeEnv,
   type X402Config,
 } from "../lib/x402";
+import { runCompanyEnrich } from "../services/companyEnrich";
 import { runDnsWhois } from "../services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "../services/githubRepoIntel";
 import { runUrlToMarkdown } from "../services/markdown";
@@ -211,6 +213,29 @@ function validateToolArguments(
       validatePromptText(rawText);
       return;
     }
+    case "company_enrich": {
+      const rawInput =
+        args.domain !== undefined && args.domain !== null && args.domain !== ""
+          ? args.domain
+          : args.url;
+      if (rawInput === undefined || rawInput === null || rawInput === "") {
+        if (requireAll) {
+          throw new ValidationError(
+            "Missing required argument `domain` (or alias `url`).",
+            "MISSING_PARAM",
+          );
+        }
+        return;
+      }
+      if (typeof rawInput !== "string") {
+        throw new ValidationError(
+          "Argument `domain` (or `url`) must be a string.",
+          "INVALID_DOMAIN",
+        );
+      }
+      validateDomainOrUrl(rawInput);
+      return;
+    }
   }
 }
 
@@ -254,6 +279,13 @@ async function executeTool(
       });
     case "prompt_guard":
       return runPromptGuard(String(args.text));
+    case "company_enrich": {
+      const target =
+        typeof args.domain === "string" && args.domain.trim()
+          ? args.domain
+          : String(args.url ?? "");
+      return runCompanyEnrich(target, fetcher);
+    }
   }
 }
 
