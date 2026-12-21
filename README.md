@@ -1,5 +1,7 @@
 # Agent Intel x402
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dat2503-agent-intel-x402-8e7e7285/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dat2503-agent-intel-x402-8e7e7285)
+
 [![dat2503/agent-intel-x402 MCP server](https://glama.ai/mcp/servers/dat2503/agent-intel-x402/badges/score.svg)](https://glama.ai/mcp/servers/dat2503/agent-intel-x402) [![Glama MCP Connector Score](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402/badges/score.svg)](https://glama.ai/mcp/connectors/studio.valoire.api/agent-intel-x402)
 
 Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server** running on Cloudflare Workers using the **x402** HTTP payment protocol (USDC on Base mainnet, `eip155:8453`).
