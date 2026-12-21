@@ -49,6 +49,16 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 
 ## Usage Examples
 
+### Offline quote → receipt reconciliation (synthetic)
+
+Run `node examples/offline-reconcile.mjs` with Node.js 18+. It uses only built-in Node modules and fixed local objects shaped like `/v1/x402-preflight` and `/v1/tx-receipt` responses. It makes no network request or payment. The quote is a **proposed $39 Workers pack**, not a live route or checkout: `39000000` USDC atomic units = `39.000000` USDC. [Register interest in the proposed pack](https://github.com/dat2503/agent-intel-x402/issues/new?title=Interest%3A%20%2439%20Workers%20pack) by opening a GitHub issue.
+
+The example compares `scheme`, `network`, native Base USDC `asset`, `payTo`, transaction status, three confirmations, and the sum of matching recipient `usdcTransfers[].amountRaw` using `BigInt`. Its synthetic preflight verdict is `warn` with `PRICE_EXCEEDS_1_USD`, matching the current probe threshold. Its fixtures show a pending receipt (`not_found`), wrong recipient plus short amount (`38000000`), a one-unit shortfall (`38999999`), a match (`39000000`), then a duplicate transaction. A `not_found` receipt stays pending for a later check; it does not prove failure. Duplicate detection is local to this run and must be backed by durable, atomic storage keyed by transaction hash and purchase intent in a real integration.
+
+These paid endpoints themselves cost `3000` and `5000` atomic USDC units respectively when called live. Preflight's `verdict` reports probe warnings, not authorization to pay. The receipt endpoint checks Base RPC and native USDC Transfer logs and offers `expectedTo` / `expectedMinUsdc` assertions; it does not bind a transaction to an offer, buyer, order, or x402 settlement. The sample handles that separate reconciliation step but is not a payment verifier. It does not verify signatures, facilitator settlement, refund status, finality beyond the chosen confirmation threshold, or delivery of a pack. Never treat a transfer alone as proof of an x402 purchase.
+
+**14-day measurement proposal:** Enroll opt-in clients on day 0, assign a random per-install ID, and keep only keyed hashes of the ID and normalized external provider endpoint, using a key held for that cohort's 14-day observation window. Record day bucket, challenge seen, successful paid call reported by the client, receipt reconciliation state, and repeat use on day 2–14. Deduplicate locally by transaction hash, send only a keyed hash server-side, discard raw URLs, wallet addresses, payloads and transaction hashes immediately, and delete event data and the cohort key at the end of day 14. Report the number of distinct opt-in client–external provider pairs with reconciled paid calls and the share with repeat use within 14 days, including cohort size and missing-data rate. This requires client consent and a separately implemented collector; the current API has no such telemetry. The full population of external paid pairs, users who never opt in, payment outcomes at other facilitators, cross-device repeat use, and actual pack purchases are **unobservable** from this service alone. Do not present these as measured figures.
+
 ### 1. Discover Payment Requirements (`HTTP 402`)
 
 ```bash
