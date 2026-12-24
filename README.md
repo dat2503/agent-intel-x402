@@ -27,6 +27,7 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 | `GET /.well-known/agent.json` | Agent Card manifest with skills, schemas, and x402 pricing |
 | `GET /.well-known/x402` | x402scan origin discovery fan-out document |
 | `GET /.well-known/x402.json` | Structured x402 Bazaar discovery manifest |
+| `POST /v1/payment-preflight` | Free local check of a merchant's x402 402 challenge against your expected network, asset, recipient, resource, and maximum USDC spend |
 | `POST /mcp` | Streamable HTTP JSON-RPC 2.0 MCP server (`initialize` & `tools/list` are free; `tools/call` is x402-gated) |
 
 ### Paid x402 Endpoints (Base USDC)
@@ -48,6 +49,28 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 ---
 
 ## Usage Examples
+
+### Free payment preflight before signing
+
+First collect a merchant's unpaid HTTP 402 JSON body or its `PAYMENT-REQUIRED` header. The check is local: it makes no request to the merchant, needs no wallet or signature, and costs nothing. Set `expectedPayTo` from a recipient your agent already trusts; do not copy it blindly from the challenge.
+
+```bash
+curl -s https://api.valoire.studio/v1/payment-preflight \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "paymentRequired": "{\"x402Version\":2,\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"amount\":\"5000\",\"resource\":\"https://merchant.example/pay\"}]}",
+    "maxUsdc": "0.005",
+    "expectedNetwork": "eip155:8453",
+    "expectedAsset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "expectedPayTo": "0x1111111111111111111111111111111111111111",
+    "expectedResource": "https://merchant.example/pay"
+  }'
+```
+
+This synthetic example returns `decision: "allow"` and one eligible option. A wrong recipient, wrong chain or token, changed resource, malformed challenge, or amount above `maxUsdc` returns `decision: "block"` with reason codes. The decision only checks challenge structure and your supplied policy; it does not authenticate a merchant or approve a spend.
+
+After an actual payment, `afterPayment.urlTemplate` points to the existing paid `tx_receipt` tool ($0.005 USDC). Insert the transaction hash, selected recipient, and selected USDC amount. Keep the returned `preflightId` in that URL to link preflight and receipt usage. Worker logs contain that random ID, the decision, option count, and receipt request status; they do not log the challenge, URL, transaction hash, or wallet address. Count distinct IDs with `receipt_payment_required` as intent and `receipt_checked` as completed paid receipt calls. A 200 receipt check can still return `not_found` or a failed assertion, so these counts do not measure successful purchases.
+
 
 ### Offline quote → receipt reconciliation (synthetic)
 

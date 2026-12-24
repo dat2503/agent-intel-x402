@@ -48,6 +48,7 @@ import { runDnsWhois } from "./services/dnsWhois";
 import { runGithubRepoIntel, UpstreamHttpError } from "./services/githubRepoIntel";
 import { runUrlToMarkdown } from "./services/markdown";
 import { runPolymarketSnapshot } from "./services/polymarketSnapshot";
+import { runPaymentPreflight, type PaymentPreflightInput } from "./services/paymentPreflight";
 import { runPromptGuard } from "./services/promptGuard";
 import { runSiteAudit } from "./services/siteAudit";
 import { runTokenCheck } from "./services/tokenCheck";
@@ -98,6 +99,12 @@ export function createApp(deps: AppDependencies = {}) {
         durationMs: Date.now() - startMs,
       }),
     );
+    if (url.pathname === "/v1/tx-receipt") {
+      const preflightId = url.searchParams.get("preflightId");
+      if (preflightId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(preflightId)) {
+        console.log(JSON.stringify({ message: "preflight_conversion", preflightId, stage: c.res.status === 200 ? "receipt_checked" : c.res.status === 402 ? "receipt_payment_required" : "receipt_error", status: c.res.status }));
+      }
+    }
   });
 
   // Free discovery & health endpoints
@@ -155,6 +162,33 @@ export function createApp(deps: AppDependencies = {}) {
     const origin = resolveRequestOrigin(c.req.url);
     const config = resolveX402Config(c.env);
     return c.json(buildX402ManifestJson(origin, config));
+  });
+
+  // Free, local-only challenge and spend-policy check. No external fetch or payment.
+  app.post("/v1/payment-preflight", async (c) => {
+    const raw = await c.req.raw.text();
+    if (raw.length > 48_000) return c.json({ error: "Request body is too large.", code: "BODY_TOO_LARGE" }, 413);
+    let input: Partial<PaymentPreflightInput>;
+    try {
+      input = JSON.parse(raw) as Partial<PaymentPreflightInput>;
+    } catch {
+      return c.json({ error: "Expected a JSON object.", code: "INVALID_JSON" }, 400);
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) return c.json({ error: "Expected a JSON object.", code: "INVALID_INPUT" }, 400);
+    for (const field of ["paymentRequired", "maxUsdc", "expectedNetwork", "expectedAsset", "expectedPayTo"] as const) {
+      if (typeof input[field] !== "string" || !input[field]?.trim()) return c.json({ error: `Missing string field ${field}.`, code: "MISSING_FIELD" }, 400);
+    }
+    if (typeof input.expectedResource !== "undefined" && (typeof input.expectedResource !== "string" || input.expectedResource.length > 2048)) return c.json({ error: "Invalid expectedResource.", code: "INVALID_INPUT" }, 400);
+    if (input.paymentRequired!.length > 32_768 || input.maxUsdc!.length > 32 || input.expectedNetwork!.length > 128 || input.expectedAsset!.length > 128 || input.expectedPayTo!.length > 128) return c.json({ error: "Input field too long.", code: "INVALID_INPUT" }, 400);
+    try {
+      const report = runPaymentPreflight(input as PaymentPreflightInput, resolveRequestOrigin(c.req.url));
+      console.log(JSON.stringify({ message: "payment_preflight", preflightId: report.preflightId, decision: report.decision, optionCount: report.options.length }));
+      return c.json(report, 200, { "Cache-Control": "no-store" });
+    } catch (err) {
+      if (err instanceof Error && err.message === "INVALID_MAX_USDC") return c.json({ error: "maxUsdc must be a non-negative decimal with at most six decimal places.", code: "INVALID_MAX_USDC" }, 400);
+      if (err instanceof ValidationError) return c.json({ error: err.message, code: err.code }, 400);
+      throw err;
+    }
   });
 
   // Streamable HTTP JSON-RPC 2.0 MCP Server

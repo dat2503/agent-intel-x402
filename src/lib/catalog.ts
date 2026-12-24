@@ -309,6 +309,11 @@ export const PAID_ENDPOINTS: readonly PaidEndpointSpec[] = [
           minimum: 0,
           description: "Optional minimum expected USDC amount (e.g. 0.01).",
         },
+        preflightId: {
+          type: "string",
+          pattern: "^[0-9a-fA-F-]{36}$",
+          description: "Optional anonymous ID from free payment preflight. Links preflight and receipt request counts in Worker logs; it does not affect verification.",
+        },
       },
       required: ["tx"],
       additionalProperties: false,
