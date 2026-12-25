@@ -53,6 +53,7 @@ Production pay-per-call **AI agent intelligence API & Streamable HTTP MCP server
 ### Free payment preflight before signing
 
 First collect a merchant's unpaid HTTP 402 JSON body or its `PAYMENT-REQUIRED` header. The check is local: it makes no request to the merchant, needs no wallet or signature, and costs nothing. Set `expectedPayTo` from a recipient your agent already trusts; do not copy it blindly from the challenge.
+The spend ceiling is denominated in six-decimal Base mainnet USDC; other chains and assets are rejected.
 
 ```bash
 curl -s https://api.valoire.studio/v1/payment-preflight \

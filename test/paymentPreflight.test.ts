@@ -34,4 +34,18 @@ describe("free payment preflight", () => {
     const response = await call({ ...policy, maxUsdc: "0.0000001" });
     expect(response.status).toBe(400);
   });
+
+  it("rejects a non-USDC asset policy because amounts use six USDC decimals", async () => {
+    const response = await call({ ...policy, expectedAsset: merchant });
+    expect(response.status).toBe(400);
+    expect((await response.json() as { code: string }).code).toBe("UNSUPPORTED_USDC_ASSET");
+  });
+
+  it("blocks zero-value payment options", async () => {
+    const zeroChallenge = JSON.stringify({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:8453", asset: DEFAULT_USDC_ADDRESS, payTo: merchant, amount: "0", resource: "https://merchant.example/pay" }] });
+    const response = await call({ ...policy, paymentRequired: zeroChallenge });
+    const result = await response.json() as { decision: string; options: Array<{ reasons: string[] }> };
+    expect(result.decision).toBe("block");
+    expect(result.options[0].reasons).toContain("INVALID_AMOUNT");
+  });
 });

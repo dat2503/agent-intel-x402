@@ -186,6 +186,7 @@ export function createApp(deps: AppDependencies = {}) {
       return c.json(report, 200, { "Cache-Control": "no-store" });
     } catch (err) {
       if (err instanceof Error && err.message === "INVALID_MAX_USDC") return c.json({ error: "maxUsdc must be a non-negative decimal with at most six decimal places.", code: "INVALID_MAX_USDC" }, 400);
+      if (err instanceof Error && err.message === "UNSUPPORTED_USDC_ASSET") return c.json({ error: "Preflight supports only Base mainnet USDC (eip155:8453).", code: "UNSUPPORTED_USDC_ASSET" }, 400);
       if (err instanceof ValidationError) return c.json({ error: err.message, code: err.code }, 400);
       throw err;
     }

@@ -1,4 +1,5 @@
 import { runX402Decode } from "./x402Decode";
+import { DEFAULT_USDC_ADDRESS } from "../lib/catalog";
 
 export interface PaymentPreflightInput {
   paymentRequired: string;
@@ -18,6 +19,9 @@ function atomicLimit(raw: string): bigint | null {
 export function runPaymentPreflight(input: PaymentPreflightInput, origin: string) {
   const limit = atomicLimit(input.maxUsdc);
   if (limit === null) throw new Error("INVALID_MAX_USDC");
+  if (input.expectedNetwork.toLowerCase() !== "eip155:8453" || input.expectedAsset.toLowerCase() !== DEFAULT_USDC_ADDRESS.toLowerCase()) {
+    throw new Error("UNSUPPORTED_USDC_ASSET");
+  }
 
   const decoded = runX402Decode(input.paymentRequired);
   const reasons: string[] = [];
@@ -32,7 +36,7 @@ export function runPaymentPreflight(input: PaymentPreflightInput, origin: string
     if (option.payTo?.toLowerCase() !== input.expectedPayTo.toLowerCase()) optionReasons.push("RECIPIENT_MISMATCH");
     if (input.expectedResource && option.resource !== input.expectedResource) optionReasons.push("RESOURCE_MISMATCH");
     const amount = option.amount.atomic;
-    if (!amount || !/^\d+$/.test(amount)) optionReasons.push("INVALID_AMOUNT");
+    if (!amount || !/^\d+$/.test(amount) || BigInt(amount) === 0n) optionReasons.push("INVALID_AMOUNT");
     else if (BigInt(amount) > limit) optionReasons.push("OVER_BUDGET");
     return {
       index,

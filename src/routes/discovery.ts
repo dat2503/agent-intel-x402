@@ -465,7 +465,7 @@ export function buildOpenApiJson(
       post: {
         operationId: "payment_preflight_free",
         summary: "Free x402 payment challenge and spend-policy preflight",
-        description: "Locally checks a 402 challenge against a caller-supplied USDC ceiling, network, asset, recipient, and optional exact resource. It does not fetch the merchant or authorize payment. Returns an anonymous preflightId for receipt-funnel measurement.",
+        description: "Locally checks a 402 challenge against a caller-supplied Base mainnet USDC ceiling, recipient, and optional exact resource. Only eip155:8453 and the canonical Base USDC asset are supported. It does not fetch the merchant or authorize payment. Returns an anonymous preflightId for receipt-funnel measurement.",
         security: [],
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["paymentRequired", "maxUsdc", "expectedNetwork", "expectedAsset", "expectedPayTo"], properties: { paymentRequired: { type: "string", description: "JSON 402 body or base64 PAYMENT-REQUIRED header" }, maxUsdc: { type: "string", description: "Maximum allowed USDC, up to 6 decimals" }, expectedNetwork: { type: "string", example: "eip155:8453" }, expectedAsset: { type: "string", example: config.asset }, expectedPayTo: { type: "string" }, expectedResource: { type: "string", description: "Optional exact resource URL" } } } } } },
         responses: { "200": { description: "Decision, option-level reasons, anonymous preflightId, and paid receipt next step." }, "400": { description: "Invalid input." } },
