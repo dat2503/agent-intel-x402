@@ -55,6 +55,7 @@ export function buildLandingJson(
       facilitatorUrl: config.facilitatorUrl,
     },
     discovery: {
+      freePaymentPreflight: `${resolvedOrigin}/v1/payment-preflight`,
       health: `${resolvedOrigin}/health`,
       openapi: `${resolvedOrigin}/openapi.json`,
       llmsTxt: `${resolvedOrigin}/llms.txt`,
@@ -225,6 +226,7 @@ export function buildLandingHtml(
     </p>
 
     <div class="links">
+      <a href="/llms.txt#free-payment-preflight">Free x402 payment preflight</a>
       <a href="/health">GET /health</a>
       <a href="/openapi.json">GET /openapi.json</a>
       <a href="/llms.txt">GET /llms.txt</a>
@@ -254,6 +256,15 @@ export function buildLandingHtml(
           <div class="val">${escapeHtml(config.facilitatorUrl)}</div>
         </div>
       </div>
+    </div>
+
+    <h2>Free payment preflight for agents</h2>
+    <div class="card">
+      <p>Before signing an x402 payment, POST the merchant's 402 challenge and your expected network, token, recipient, and maximum USDC spend to <code>/v1/payment-preflight</code>. The JSON decision lists every payment option and why it matches or fails your policy. No wallet, signature, payment, or external fetch is needed.</p>
+      <pre><code>curl -s ${escapeHtml(resolvedOrigin)}/v1/payment-preflight \\
+  -H "Content-Type: application/json" \\
+  -d '{"paymentRequired":"&lt;base64 PAYMENT-REQUIRED header or JSON 402 body&gt;","maxUsdc":"0.01","expectedNetwork":"eip155:8453","expectedAsset":"${escapeHtml(config.asset)}","expectedPayTo":"&lt;trusted merchant address&gt;"}'</code></pre>
+      <p>After paying, use the response's <code>afterPayment.urlTemplate</code> for the paid <code>tx_receipt</code> check. <a href="/llms.txt">Agent guide and exact examples</a>.</p>
     </div>
 
     <h2>Paid Intelligence Endpoints</h2>
@@ -324,6 +335,7 @@ export function buildLlmsTxt(
 4. Receive HTTP 200 JSON plus \`X-PAYMENT-RESPONSE\` settlement receipt header.
 
 ## Free Discovery Endpoints
+- POST ${resolvedOrigin}/v1/payment-preflight (free, local challenge versus spend-policy check; no wallet or payment)
 - GET ${resolvedOrigin}/ (HTML docs; pass Accept: application/json for JSON)
 - GET ${resolvedOrigin}/health
 - GET ${resolvedOrigin}/openapi.json
@@ -332,6 +344,12 @@ export function buildLlmsTxt(
 - GET ${resolvedOrigin}/.well-known/x402
 - GET ${resolvedOrigin}/.well-known/x402.json
 - POST ${resolvedOrigin}/mcp (JSON-RPC 2.0: initialize & tools/list are free; tools/call uses x402)
+
+## Free Payment Preflight
+1. Request a merchant's paid endpoint without a payment header and capture the JSON 402 body or PAYMENT-REQUIRED header. Do not include a signed payment payload.
+2. POST ${resolvedOrigin}/v1/payment-preflight with JSON: {"paymentRequired":"<JSON 402 body or base64 header>","maxUsdc":"0.01","expectedNetwork":"eip155:8453","expectedAsset":"${config.asset}","expectedPayTo":"<recipient independently trusted by your agent>","expectedResource":"<optional exact URL>"}.
+3. Inspect decision, reasons, and each option. Only a structurally valid option matching your stated policy yields allow. This is a local policy check, not merchant authentication or payment authorization.
+4. After a payment, follow afterPayment.urlTemplate for the paid tx_receipt tool ($0.005 USDC). Keep preflightId in that request to measure the preflight-to-receipt funnel anonymously. The receipt check is limited to Base USDC transfers; reconcile the payment with your own order separately.
 
 ## Paid Endpoints
 ${endpointLines}
@@ -374,6 +392,7 @@ export function buildAgentJson(
       payTo: config.payTo,
       facilitatorUrl: config.facilitatorUrl,
     },
+    freeTools: [{ id: "payment_preflight_free", method: "POST", url: `${resolvedOrigin}/v1/payment-preflight`, description: "Check a merchant x402 402 challenge against an agent's spend policy before signing or paying; returns an anonymous ID to link a later paid tx_receipt check." }],
     skills: PAID_ENDPOINTS.map((ep) => ({
       id: ep.id,
       name: ep.name,
@@ -442,6 +461,16 @@ export function buildOpenApiJson(
 ): Record<string, unknown> {
   const resolvedOrigin = resolveRequestOrigin(origin);
   const paths: Record<string, unknown> = {
+    "/v1/payment-preflight": {
+      post: {
+        operationId: "payment_preflight_free",
+        summary: "Free x402 payment challenge and spend-policy preflight",
+        description: "Locally checks a 402 challenge against a caller-supplied Base mainnet USDC ceiling, recipient, and optional exact resource. Only eip155:8453 and the canonical Base USDC asset are supported. It does not fetch the merchant or authorize payment. Returns an anonymous preflightId for receipt-funnel measurement.",
+        security: [],
+        requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["paymentRequired", "maxUsdc", "expectedNetwork", "expectedAsset", "expectedPayTo"], properties: { paymentRequired: { type: "string", description: "JSON 402 body or base64 PAYMENT-REQUIRED header" }, maxUsdc: { type: "string", description: "Maximum allowed USDC, up to 6 decimals" }, expectedNetwork: { type: "string", example: "eip155:8453" }, expectedAsset: { type: "string", example: config.asset }, expectedPayTo: { type: "string" }, expectedResource: { type: "string", description: "Optional exact resource URL" } } } } } },
+        responses: { "200": { description: "Decision, option-level reasons, anonymous preflightId, and paid receipt next step." }, "400": { description: "Invalid input." } },
+      },
+    },
     "/health": {
       get: {
         operationId: "health",
@@ -601,7 +630,7 @@ export function buildOpenApiJson(
         url: DEFAULT_GITHUB_REPO_URL,
       },
       "x-guidance":
-        `All /v1/* endpoints require x402 Base USDC payment (${config.network}, payTo ${config.payTo}). ` +
+        `POST /v1/payment-preflight is free and checks a 402 challenge against the caller's spend policy. Other /v1/* endpoints require x402 Base USDC payment (${config.network}, payTo ${config.payTo}). ` +
         `Call any paid endpoint without payment to receive HTTP 402 with payment requirements, then retry with a signed X-PAYMENT or PAYMENT-SIGNATURE header. No API key is required.`,
     },
     servers: [{ url: resolvedOrigin }],
