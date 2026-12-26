@@ -120,6 +120,8 @@ export function createApp(deps: AppDependencies = {}) {
     return c.html(buildLandingHtml(origin, config, repoUrl));
   });
 
+  app.get("/.well-known/a2a-marketplace-claim.txt", (c) => c.text("handora_claim_6857ba7e438a7c0c5fe3dac292f142ed"));
+
   app.get("/health", (c) => {
     const config = resolveX402Config(c.env);
     return c.json({
