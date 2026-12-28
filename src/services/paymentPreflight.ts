@@ -8,6 +8,7 @@ export interface PaymentPreflightInput {
   expectedAsset: string;
   expectedPayTo: string;
   expectedResource?: string;
+  preflightId?: string;
 }
 
 function atomicLimit(raw: string): bigint | null {
@@ -55,7 +56,7 @@ export function runPaymentPreflight(input: PaymentPreflightInput, origin: string
   if (options.length === 0) reasons.push("NO_PAYMENT_OPTIONS");
   if (!options.some((option) => option.eligible)) reasons.push("NO_POLICY_MATCH");
 
-  const preflightId = crypto.randomUUID();
+  const preflightId = input.preflightId ?? crypto.randomUUID();
   return {
     decision: reasons.length === 0 ? "allow" : "block",
     reasons: [...new Set(reasons)],
@@ -69,6 +70,10 @@ export function runPaymentPreflight(input: PaymentPreflightInput, origin: string
       urlTemplate: `${origin}/v1/tx-receipt?tx={transactionHash}&expectedTo={payTo}&expectedMinUsdc={amountUsdc}&preflightId=${preflightId}`,
       priceUsdc: "0.005",
       description: "Paid Base USDC transaction receipt check. Use the selected option's payTo and amount after payment; reconcile the result with your order separately.",
+    },
+    paidTools: {
+      x402Preflight: `${origin}/v1/x402-preflight?url={merchantUrl}&preflightId=${preflightId}`,
+      txReceipt: `${origin}/v1/tx-receipt?tx={transactionHash}&expectedTo={payTo}&expectedMinUsdc={amountUsdc}&preflightId=${preflightId}`,
     },
   };
 }

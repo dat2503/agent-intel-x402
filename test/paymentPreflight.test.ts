@@ -48,4 +48,14 @@ describe("free payment preflight", () => {
     expect(result.decision).toBe("block");
     expect(result.options[0].reasons).toContain("INVALID_AMOUNT");
   });
+
+  it("reuses a valid anonymous ID for repeat checks and links both paid routes", async () => {
+    const first = await (await call(policy)).json() as { preflightId: string };
+    const response = await call({ ...policy, preflightId: first.preflightId });
+    const result = await response.json() as { preflightId: string; paidTools: { x402Preflight: string; txReceipt: string } };
+    expect(result.preflightId).toBe(first.preflightId);
+    expect(result.paidTools.x402Preflight).toContain(`/v1/x402-preflight?url={merchantUrl}&preflightId=${first.preflightId}`);
+    expect(result.paidTools.txReceipt).toContain(`/v1/tx-receipt?tx={transactionHash}`);
+    expect((await call({ ...policy, preflightId: "bad" })).status).toBe(400);
+  });
 });

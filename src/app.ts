@@ -99,10 +99,10 @@ export function createApp(deps: AppDependencies = {}) {
         durationMs: Date.now() - startMs,
       }),
     );
-    if (url.pathname === "/v1/tx-receipt") {
+    if (url.pathname === "/v1/tx-receipt" || url.pathname === "/v1/x402-preflight") {
       const preflightId = url.searchParams.get("preflightId");
       if (preflightId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(preflightId)) {
-        console.log(JSON.stringify({ message: "preflight_conversion", preflightId, stage: c.res.status === 200 ? "receipt_checked" : c.res.status === 402 ? "receipt_payment_required" : "receipt_error", status: c.res.status }));
+        console.log(JSON.stringify({ message: "payment_funnel", preflightId: preflightId.toLowerCase(), route: url.pathname, stage: c.res.status === 200 && c.res.headers.has("X-PAYMENT-RESPONSE") ? "paid_settlement" : c.res.status === 402 ? "payment_required" : "paid_error", status: c.res.status }));
       }
     }
   });
@@ -181,10 +181,12 @@ export function createApp(deps: AppDependencies = {}) {
       if (typeof input[field] !== "string" || !input[field]?.trim()) return c.json({ error: `Missing string field ${field}.`, code: "MISSING_FIELD" }, 400);
     }
     if (typeof input.expectedResource !== "undefined" && (typeof input.expectedResource !== "string" || input.expectedResource.length > 2048)) return c.json({ error: "Invalid expectedResource.", code: "INVALID_INPUT" }, 400);
+    if (typeof input.preflightId !== "undefined" && (typeof input.preflightId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.preflightId))) return c.json({ error: "Invalid preflightId.", code: "INVALID_INPUT" }, 400);
     if (input.paymentRequired!.length > 32_768 || input.maxUsdc!.length > 32 || input.expectedNetwork!.length > 128 || input.expectedAsset!.length > 128 || input.expectedPayTo!.length > 128) return c.json({ error: "Input field too long.", code: "INVALID_INPUT" }, 400);
     try {
       const report = runPaymentPreflight(input as PaymentPreflightInput, resolveRequestOrigin(c.req.url));
       console.log(JSON.stringify({ message: "payment_preflight", preflightId: report.preflightId, decision: report.decision, optionCount: report.options.length }));
+      console.log(JSON.stringify({ message: "payment_funnel", preflightId: report.preflightId.toLowerCase(), route: "/v1/payment-preflight", stage: input.preflightId ? "repeat_free_visit" : "free_visit", status: 200 }));
       return c.json(report, 200, { "Cache-Control": "no-store" });
     } catch (err) {
       if (err instanceof Error && err.message === "INVALID_MAX_USDC") return c.json({ error: "maxUsdc must be a non-negative decimal with at most six decimal places.", code: "INVALID_MAX_USDC" }, 400);
