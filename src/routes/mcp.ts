@@ -420,6 +420,8 @@ export async function handleMcpRequest(
             asset: config.asset,
             payTo: config.payTo,
             priceUsd: ep.priceUsd,
+            x402Version: 2,
+            amount: ep.maxAmountRequired,
             maxAmountRequired: ep.maxAmountRequired,
             httpEndpoint: `${origin}${ep.path}`,
           },
@@ -498,7 +500,7 @@ export async function handleMcpRequest(
 
     const settlement = await settleX402Payment(verification, config, fetcher);
     if (!settlement.ok) {
-      return buildPaymentRequiredResponse(requirements, settlement.error);
+      return buildPaymentRequiredResponse(requirements, settlement.error, settlement.paymentResponseHeader);
     }
 
     return jsonRpcResponse(

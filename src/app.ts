@@ -305,7 +305,7 @@ export function createApp(deps: AppDependencies = {}) {
 
     const settlement = await settleX402Payment(verification, config, fetcher);
     if (!settlement.ok) {
-      return buildPaymentRequiredResponse(requirements, settlement.error);
+      return buildPaymentRequiredResponse(requirements, settlement.error, settlement.paymentResponseHeader);
     }
 
     return c.json(payload, 200, {

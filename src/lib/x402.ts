@@ -17,40 +17,28 @@ export interface X402Config {
 export interface PaymentRequirements {
   scheme: "exact";
   network: string;
-  maxAmountRequired: string;
-  resource: string;
-  description: string;
-  mimeType: "application/json";
+  amount: string;
   payTo: string;
   maxTimeoutSeconds: 60;
   asset: string;
-  outputSchema: {
-    input: {
-      type: "http";
-      method: "GET" | "POST";
-      queryParams?: Record<string, unknown>;
-      bodyFields?: Record<string, unknown>;
-    };
-    output: Record<string, unknown>;
-  };
-  extra: {
-    name: string;
-    version: string;
-    bazaar: {
-      discoverable: true;
-      input: Record<string, unknown>;
-      output: {
-        description: string;
-        schema: Record<string, unknown>;
-      };
-    };
+  extra: { name: string; version: string };
+}
+
+export interface PaymentOffer {
+  resource: { url: string; description: string; mimeType: "application/json" };
+  accepts: [PaymentRequirements];
+  // Discovery metadata stays outside the requirements echoed by clients.
+  outputSchema: { input: Record<string, unknown>; output: PaidEndpointSpec["outputSchema"] };
+  bazaar: {
+    discoverable: true;
+    input: PaidEndpointSpec["inputSchema"];
+    output: { description: string; schema: PaidEndpointSpec["outputSchema"] };
   };
 }
 
-export interface PaymentRequiredBody {
-  x402Version: 1;
+export interface PaymentRequiredBody extends PaymentOffer {
+  x402Version: 2;
   error: string;
-  accepts: [PaymentRequirements];
 }
 
 export interface DecodedPaymentPayload {
@@ -77,16 +65,18 @@ export interface SettleResponse {
 
 export interface PaymentVerificationSuccess {
   ok: true;
-  paymentHeaderRaw: string;
-  paymentPayload: DecodedPaymentPayload;
-  paymentRequirements: PaymentRequirements;
+  request: {
+    x402Version: 1 | 2;
+    paymentPayload: DecodedPaymentPayload;
+    paymentRequirements: PaymentRequirements | ReturnType<typeof legacyRequirements>;
+  };
   payer?: string;
 }
 
 export interface PaymentVerificationFailure {
   ok: false;
   error: string;
-  paymentRequirements: PaymentRequirements;
+  paymentRequirements: PaymentOffer;
 }
 
 export type RuntimeEnv = { [K in keyof Env]?: string };
@@ -109,17 +99,22 @@ export function buildPaymentRequirements(
   config: X402Config,
   transport: "http" | "mcp" = "http",
   httpMethod: "GET" | "POST" = "GET",
-): PaymentRequirements {
+): PaymentOffer {
   return {
-    scheme: "exact",
-    network: config.network,
-    maxAmountRequired: spec.maxAmountRequired,
-    resource: resourceUrl,
-    description: `${spec.name} (${spec.priceUsd} USDC on Base): ${spec.description}`,
-    mimeType: "application/json",
-    payTo: config.payTo,
-    maxTimeoutSeconds: 60,
-    asset: config.asset,
+    resource: {
+      url: resourceUrl,
+      description: `${spec.name} (${spec.priceUsd} USDC on Base): ${spec.description}`,
+      mimeType: "application/json",
+    },
+    accepts: [{
+      scheme: "exact",
+      network: config.network,
+      amount: spec.maxAmountRequired,
+      payTo: config.payTo,
+      maxTimeoutSeconds: 60,
+      asset: config.asset,
+      extra: { name: "USD Coin", version: "2" },
+    }],
     outputSchema: {
       input:
         transport === "http" && httpMethod === "GET"
@@ -135,27 +130,43 @@ export function buildPaymentRequirements(
             },
       output: spec.outputSchema,
     },
-    extra: {
-      name: "USD Coin",
-      version: "2",
-      bazaar: {
-        discoverable: true,
-        input: spec.inputSchema,
-        output: {
-          description: spec.outputDescription,
-          schema: spec.outputSchema,
-        },
-      },
+    bazaar: {
+      discoverable: true,
+      input: spec.inputSchema,
+      output: { description: spec.outputDescription, schema: spec.outputSchema },
     },
   };
 }
 
+function legacyRequirements(offer: PaymentOffer) {
+  const { amount, extra, ...common } = offer.accepts[0];
+  return {
+    ...common,
+    maxAmountRequired: amount,
+    resource: offer.resource.url,
+    description: offer.resource.description,
+    mimeType: offer.resource.mimeType,
+    outputSchema: offer.outputSchema,
+    extra: { ...extra, bazaar: offer.bazaar },
+  };
+}
+
+function matchesAccepted(value: unknown, expected: PaymentRequirements): boolean {
+  if (!value || typeof value !== "object") return false;
+  const choice = value as Partial<PaymentRequirements>;
+  return choice.scheme === expected.scheme &&
+    choice.network === expected.network &&
+    choice.amount === expected.amount &&
+    choice.asset === expected.asset &&
+    choice.payTo === expected.payTo &&
+    choice.maxTimeoutSeconds === expected.maxTimeoutSeconds &&
+    choice.extra?.name === expected.extra.name &&
+    choice.extra.version === expected.extra.version &&
+    Object.keys(choice.extra).length === Object.keys(expected.extra).length;
+}
+
 export function extractPaymentHeader(headers: Headers): string | null {
-  const xPayment = headers.get("x-payment")?.trim();
-  if (xPayment) return xPayment;
-  const paymentSig = headers.get("payment-signature")?.trim();
-  if (paymentSig) return paymentSig;
-  return null;
+  return headers.get("payment-signature")?.trim() || headers.get("x-payment")?.trim() || null;
 }
 
 function encodeBase64Utf8(input: string): string {
@@ -193,40 +204,17 @@ export function decodePaymentHeader(raw: string): DecodedPaymentPayload | null {
 }
 
 export function buildPaymentRequiredResponse(
-  requirements: PaymentRequirements,
+  requirements: PaymentOffer,
   errorMessage = "Payment Required",
+  settlementHeader?: string,
 ): Response {
   const body: PaymentRequiredBody = {
-    x402Version: 1,
+    x402Version: 2,
     error: errorMessage,
-    accepts: [requirements],
+    ...requirements,
   };
-
-  // Keep the PAYMENT-REQUIRED header compact (well under 4 KB) to avoid proxy/client
-  // header overflow while keeping full outputSchema and Bazaar metadata in the 402 JSON body.
-  const compactRequirements = {
-    scheme: requirements.scheme,
-    network: requirements.network,
-    maxAmountRequired: requirements.maxAmountRequired,
-    resource: requirements.resource,
-    description: requirements.description,
-    mimeType: requirements.mimeType,
-    payTo: requirements.payTo,
-    maxTimeoutSeconds: requirements.maxTimeoutSeconds,
-    asset: requirements.asset,
-    extra: {
-      name: requirements.extra.name,
-      version: requirements.extra.version,
-    },
-  };
-
-  const encodedHeader = encodeBase64Utf8(
-    JSON.stringify({
-      x402Version: 1,
-      error: errorMessage,
-      accepts: [compactRequirements],
-    }),
-  );
+  const { x402Version, error, resource, accepts } = body;
+  const encodedHeader = encodeBase64Utf8(JSON.stringify({ x402Version, error, resource, accepts }));
 
   return new Response(JSON.stringify(body, null, 2), {
     status: 402,
@@ -234,6 +222,7 @@ export function buildPaymentRequiredResponse(
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "PAYMENT-REQUIRED": encodedHeader,
+      ...(settlementHeader && { "PAYMENT-RESPONSE": settlementHeader }),
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Access-Control-Allow-Headers":
@@ -246,7 +235,7 @@ export function buildPaymentRequiredResponse(
 
 export async function verifyX402Payment(
   headers: Headers,
-  requirements: PaymentRequirements,
+  requirements: PaymentOffer,
   config: X402Config,
   fetcher: FetchLike = fetch,
 ): Promise<PaymentVerificationSuccess | PaymentVerificationFailure> {
@@ -268,6 +257,24 @@ export async function verifyX402Payment(
     };
   }
 
+  const version = paymentPayload.x402Version;
+  if ((version !== 1 && version !== 2) ||
+      !paymentPayload.payload || typeof paymentPayload.payload !== "object" ||
+      Array.isArray(paymentPayload.payload) ||
+      (version === 2 && !matchesAccepted(paymentPayload.accepted, requirements.accepts[0]))) {
+    return {
+      ok: false,
+      error: "Invalid payment payload or payment requirements mismatch.",
+      paymentRequirements: requirements,
+    };
+  }
+
+  // Both facilitator calls must use the same server-priced offer.
+  const request: PaymentVerificationSuccess["request"] = {
+    x402Version: version,
+    paymentPayload,
+    paymentRequirements: version === 2 ? requirements.accepts[0] : legacyRequirements(requirements),
+  };
   let verifyRes: {
     ok: boolean;
     status: number;
@@ -281,11 +288,7 @@ export async function verifyX402Payment(
         fetcher,
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          x402Version: paymentPayload.x402Version ?? 1,
-          paymentPayload,
-          paymentRequirements: requirements,
-        }),
+        body: JSON.stringify(request),
         timeoutMs: 15_000,
       },
     );
@@ -297,7 +300,7 @@ export async function verifyX402Payment(
     };
   }
 
-  if (!verifyRes.ok || !verifyRes.data?.isValid) {
+  if (!verifyRes.ok || verifyRes.data?.isValid !== true) {
     const reason =
       verifyRes.data?.invalidReason ||
       `Facilitator rejected payment (HTTP ${verifyRes.status})`;
@@ -310,9 +313,7 @@ export async function verifyX402Payment(
 
   return {
     ok: true,
-    paymentHeaderRaw: rawHeader,
-    paymentPayload,
-    paymentRequirements: requirements,
+    request,
     payer: verifyRes.data.payer,
   };
 }
@@ -323,7 +324,7 @@ export async function settleX402Payment(
   fetcher: FetchLike = fetch,
 ): Promise<
   | { ok: true; settlement: SettleResponse; paymentResponseHeader: string }
-  | { ok: false; error: string }
+  | { ok: false; error: string; paymentResponseHeader?: string }
 > {
   let settleRes: {
     ok: boolean;
@@ -338,11 +339,7 @@ export async function settleX402Payment(
         fetcher,
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          x402Version: verified.paymentPayload.x402Version ?? 1,
-          paymentPayload: verified.paymentPayload,
-          paymentRequirements: verified.paymentRequirements,
-        }),
+        body: JSON.stringify(verified.request),
         timeoutMs: 20_000,
       },
     );
@@ -353,13 +350,20 @@ export async function settleX402Payment(
     };
   }
 
-  if (!settleRes.ok || !settleRes.data?.success) {
+  if (!settleRes.ok || settleRes.data?.success !== true) {
     const reason =
       settleRes.data?.errorReason ||
       `Facilitator settlement failed (HTTP ${settleRes.status})`;
     return {
       ok: false,
       error: `Payment settlement failed: ${reason}`,
+      paymentResponseHeader: encodeBase64Utf8(JSON.stringify({
+        success: false,
+        errorReason: reason,
+        transaction: settleRes.data?.transaction ?? "",
+        network: settleRes.data?.network ?? config.network,
+        payer: settleRes.data?.payer ?? verified.payer,
+      })),
     };
   }
 

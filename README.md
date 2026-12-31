@@ -59,7 +59,7 @@ The spend ceiling is denominated in six-decimal Base mainnet USDC; other chains 
 curl -s https://api.valoire.studio/v1/payment-preflight \
   -H 'Content-Type: application/json' \
   -d '{
-    "paymentRequired": "{\"x402Version\":2,\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"amount\":\"5000\",\"resource\":\"https://merchant.example/pay\"}]}",
+    "paymentRequired": "{\"x402Version\":2,\"resource\":{\"url\":\"https://merchant.example/pay\"},\"accepts\":[{\"scheme\":\"exact\",\"network\":\"eip155:8453\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"payTo\":\"0x1111111111111111111111111111111111111111\",\"amount\":\"5000\"}]}",
     "maxUsdc": "0.005",
     "expectedNetwork": "eip155:8453",
     "expectedAsset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
@@ -89,18 +89,20 @@ These paid endpoints themselves cost `3000` and `5000` atomic USDC units respect
 curl -i "https://api.valoire.studio/v1/site-audit?url=https://example.com"
 ```
 
-Unpaid requests return `HTTP 402 Payment Required` with both a JSON `accepts` array (including `extra.bazaar` metadata for CDP Bazaar / x402scan) and a base64-encoded `PAYMENT-REQUIRED` header.
+Unpaid requests return HTTP 402. Decode the base64 JSON in `PAYMENT-REQUIRED` for `x402Version: 2`, the top-level `resource` object and `accepts`. The JSON body also includes `outputSchema` and `bazaar` discovery metadata.
 
 ### 2. Pay & Call with x402
 
-Sign an EIP-3009 Base USDC authorization matching the `accepts[0]` requirements and pass the base64-encoded JSON payload in `X-PAYMENT` (or `PAYMENT-SIGNATURE`):
+Check `resource.url`, the network, token, recipient and atomic `accepts[0].amount` before signing an EIP-3009 Base USDC authorization. Send base64 JSON with `x402Version: 2`, `resource`, the unchanged `accepts[0]` as `accepted`, and `payload` containing the signature and authorization.
 
 ```bash
 curl "https://api.valoire.studio/v1/site-audit?url=https://example.com" \
-  -H "X-PAYMENT: <base64-encoded-x402-payment-payload>"
+  -H "PAYMENT-SIGNATURE: <base64-encoded-x402-payment-payload>"
 ```
 
-On success, the Worker verifies via `${FACILITATOR_URL}/verify`, executes the intelligence lookup, settles via `${FACILITATOR_URL}/settle`, and returns `HTTP 200` JSON with the settlement receipt in `X-PAYMENT-RESPONSE`.
+On success, the Worker verifies via `${FACILITATOR_URL}/verify`, executes the intelligence lookup, settles via `${FACILITATOR_URL}/settle`, and returns `HTTP 200` JSON with the settlement receipt in `PAYMENT-RESPONSE`. Legacy v1 payloads, `X-PAYMENT` and the `X-PAYMENT-RESPONSE` success alias remain supported.
+
+Before accepting real payments, configure a trusted facilitator whose `/supported` includes v2 `exact` on Base mainnet (`eip155:8453`). The default x402.org test facilitator advertises Base Sepolia only for EVM.
 
 ### 3. Streamable HTTP MCP Server (`POST /mcp`)
 
@@ -117,7 +119,7 @@ Calling a tool (returns `HTTP 402` if `X-PAYMENT` / `PAYMENT-SIGNATURE` is omitt
 ```bash
 curl -X POST "https://api.valoire.studio/mcp" \
   -H "Content-Type: application/json" \
-  -H "X-PAYMENT: <base64-encoded-x402-payment-payload>" \
+  -H "PAYMENT-SIGNATURE: <base64-encoded-x402-payment-payload>" \
   -d '{
     "jsonrpc": "2.0",
     "id": 2,

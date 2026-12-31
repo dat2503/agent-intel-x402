@@ -7,7 +7,7 @@ import {
   DEFAULT_USDC_ADDRESS,
 } from "../src/lib/catalog";
 import type { FetchLike } from "../src/lib/fetch";
-import { resolveX402Config, type RuntimeEnv } from "../src/lib/x402";
+import { resolveX402Config, type PaymentOffer, type PaymentRequiredBody, type RuntimeEnv } from "../src/lib/x402";
 import {
   buildAgentJson,
   buildLandingHtml,
@@ -676,12 +676,14 @@ describe("Free discovery & health endpoints", () => {
     const manifest = (await x402Res.json()) as {
       payTo: string;
       network: string;
-      resources: Array<{ path: string; accepts: Array<{ extra: { bazaar: { discoverable: boolean } } }> }>;
+      x402Version: number;
+      resources: PaymentOffer[];
     };
     expect(manifest.payTo).toBe(DEFAULT_PAY_TO);
     expect(manifest.network).toBe(DEFAULT_NETWORK);
     expect(manifest.resources).toHaveLength(11);
-    expect(manifest.resources[0].accepts[0].extra.bazaar.discoverable).toBe(true);
+    expect(manifest.x402Version).toBe(2);
+    expect(manifest.resources[0].bazaar.discoverable).toBe(true);
   });
 
   it("POST /mcp supports free initialize and tools/list", async () => {
@@ -770,11 +772,11 @@ describe("Free discovery & health endpoints", () => {
         await app.request(`${origin}/.well-known/x402.json`, {}, TEST_ENV)
       ).json()) as {
         url: string;
-        resources: Array<{ resource: string; accepts: Array<{ resource: string }> }>;
+        resources: PaymentOffer[];
       };
       expect(x402Json.url).toBe(origin);
-      expect(x402Json.resources[0].resource).toBe(`${origin}/v1/site-audit`);
-      expect(x402Json.resources[0].accepts[0].resource).toBe(`${origin}/v1/site-audit`);
+      expect(x402Json.resources[0].resource.url).toBe(`${origin}/v1/site-audit`);
+      expect(x402Json.resources[0].accepts[0].amount).toBe("10000");
     }
 
     // Fallback to DEFAULT_CANONICAL_ORIGIN (https://api.valoire.studio) when origin is missing or invalid
@@ -860,47 +862,29 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       expect(paymentRequiredHeader).toBeTruthy();
       expect(paymentRequiredHeader!.length).toBeLessThan(2048);
 
-      const decodedHeader = JSON.parse(atob(paymentRequiredHeader!)) as {
-        x402Version: number;
-        accepts: Array<{
-          maxAmountRequired: string;
-          payTo: string;
-          outputSchema?: unknown;
-          extra: { name: string; version: string; bazaar?: unknown };
-        }>;
-      };
-      expect(decodedHeader.x402Version).toBe(1);
-      expect(decodedHeader.accepts[0].maxAmountRequired).toBe(route.expectedAmount);
-      expect(decodedHeader.accepts[0].payTo).toBe(DEFAULT_PAY_TO);
-      expect(decodedHeader.accepts[0].outputSchema).toBeUndefined();
-      expect(decodedHeader.accepts[0].extra.bazaar).toBeUndefined();
-
-      const body = (await res.json()) as {
-        x402Version: number;
-        accepts: Array<{
-          scheme: string;
-          network: string;
-          asset: string;
-          payTo: string;
-          maxAmountRequired: string;
-          mimeType: string;
-          maxTimeoutSeconds: number;
-          extra: { bazaar: { discoverable: boolean; input: unknown; output: unknown } };
-        }>;
-      };
-      expect(body.x402Version).toBe(1);
+      const decodedHeader = JSON.parse(Buffer.from(paymentRequiredHeader!, "base64").toString());
+      const body = (await res.json()) as PaymentRequiredBody;
+      expect(body.x402Version).toBe(2);
+      expect(body.resource.url).toBe(`https://agent-intel.workers.dev${route.path}`);
+      expect(body.resource.mimeType).toBe("application/json");
+      expect(decodedHeader).toEqual({
+        x402Version: 2, resource: body.resource, error: body.error, accepts: body.accepts,
+      });
       expect(body.accepts).toHaveLength(1);
       const accept = body.accepts[0];
       expect(accept.scheme).toBe("exact");
       expect(accept.network).toBe(DEFAULT_NETWORK);
       expect(accept.asset).toBe(DEFAULT_USDC_ADDRESS);
       expect(accept.payTo).toBe(DEFAULT_PAY_TO);
-      expect(accept.maxAmountRequired).toBe(route.expectedAmount);
-      expect(accept.mimeType).toBe("application/json");
+      expect(accept.amount).toBe(route.expectedAmount);
+      expect(accept.extra).toEqual({ name: "USD Coin", version: "2" });
+      expect(accept).not.toHaveProperty("maxAmountRequired");
+      expect(accept).not.toHaveProperty("resource");
+      expect(accept).not.toHaveProperty("outputSchema");
       expect(accept.maxTimeoutSeconds).toBe(60);
-      expect(accept.extra.bazaar.discoverable).toBe(true);
-      expect(accept.extra.bazaar.input).toBeDefined();
-      expect(accept.extra.bazaar.output).toBeDefined();
+      expect(body.bazaar.discoverable).toBe(true);
+      expect(body.bazaar.input).toBeDefined();
+      expect(body.bazaar.output).toBeDefined();
     });
   }
 
@@ -938,16 +922,10 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       expect(prHeader).toBeTruthy();
       expect(prHeader!.length).toBeLessThan(1536);
 
-      const body = (await res.json()) as {
-        x402Version: number;
-        accepts: Array<{
-          maxAmountRequired: string;
-          extra: { bazaar: { discoverable: boolean } };
-        }>;
-      };
-      expect(body.x402Version).toBe(1);
-      expect(body.accepts[0].maxAmountRequired).toBe(route.expectedAmount);
-      expect(body.accepts[0].extra.bazaar.discoverable).toBe(true);
+      const body = (await res.json()) as PaymentRequiredBody;
+      expect(body.x402Version).toBe(2);
+      expect(body.accepts[0].amount).toBe(route.expectedAmount);
+      expect(body.bazaar.discoverable).toBe(true);
     }
 
     // Bare POST /v1/prompt-guard also returns 402 before body validation
@@ -978,13 +956,69 @@ describe("HTTP 402 Payment Required responses & pricing", () => {
       TEST_ENV,
     );
     expect(res.status).toBe(402);
-    const body = (await res.json()) as { accepts: Array<{ maxAmountRequired: string; payTo: string }> };
-    expect(body.accepts[0].maxAmountRequired).toBe("5000");
+    const body = (await res.json()) as PaymentRequiredBody;
+    expect(body.x402Version).toBe(2);
+    expect(body.resource.url).toBe("https://agent-intel.workers.dev/mcp#tools/dns_whois");
+    expect(body.accepts[0].amount).toBe("5000");
     expect(body.accepts[0].payTo).toBe(DEFAULT_PAY_TO);
   });
 });
 
 describe("Facilitator verify & settle happy and rejection paths", () => {
+  it("keeps legacy v1 facilitator requests on both calls", async () => {
+    const { fetcher } = createMockFetcher();
+    const requests: unknown[] = [];
+    const app = createApp({ fetcher: async (input, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return fetcher(input, init);
+    } });
+    const url = "https://api.valoire.studio/v1/prompt-guard?text=hello";
+    const result = await app.request(url, {
+      headers: { "X-PAYMENT": makeValidPaymentHeader() },
+    }, TEST_ENV);
+    expect(result.status).toBe(200);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toEqual(requests[1]);
+    expect(requests[0]).toMatchObject({
+      x402Version: 1,
+      paymentRequirements: { resource: url, maxAmountRequired: "3000" },
+    });
+    expect(requests[0]).not.toHaveProperty("paymentRequirements.amount");
+  });
+
+  it.each([true, false])("uses identical v2 requirements for verify and settle (success=%s)", async (settleOk) => {
+    const { fetcher, calls } = createMockFetcher({ settleOk });
+    const requests: unknown[] = [];
+    const app = createApp({ fetcher: async (url, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return fetcher(url, init);
+    } });
+    const url = "https://api.valoire.studio/v1/prompt-guard?text=hello";
+    const offer = await (await app.request(url, {}, TEST_ENV)).json() as PaymentRequiredBody;
+    const accepted = offer.accepts[0];
+    const paymentPayload = {
+      x402Version: 2, resource: offer.resource, accepted,
+      payload: { signature: "0xdeadbeef", authorization: { value: accepted.amount, to: accepted.payTo } },
+    };
+    const retry = (data: unknown) => app.request(url, {
+      headers: { "PAYMENT-SIGNATURE": Buffer.from(JSON.stringify(data)).toString("base64"), "X-PAYMENT": "invalid" },
+    }, TEST_ENV);
+    for (const invalid of [undefined, { ...accepted, amount: "1" }, { ...accepted, payTo: "other" }]) {
+      expect((await retry({ ...paymentPayload, accepted: invalid })).status).toBe(402);
+    }
+    expect(calls).toEqual([]);
+    const result = await retry(paymentPayload);
+    expect(result.status).toBe(settleOk ? 200 : 402);
+    expect(calls).toEqual(["https://facilitator.test/verify", "https://facilitator.test/settle"]);
+    const expected = { x402Version: 2, paymentPayload, paymentRequirements: accepted };
+    expect(requests).toEqual([expected, expected]);
+    const receipt = JSON.parse(atob(result.headers.get("payment-response")!));
+    expect(receipt.success).toBe(settleOk);
+    expect(receipt.network).toBe(DEFAULT_NETWORK);
+    if (settleOk) expect(receipt.transaction).toBe("0xabc123def456");
+    else expect(receipt.errorReason).toBe("settlement_reverted");
+  });
+
   it("executes all 5 paid routes and MCP tools/call on valid payment and sets X-PAYMENT-RESPONSE", async () => {
     const { fetcher, calls } = createMockFetcher({ verifyOk: true, settleOk: true });
     const app = createApp({ fetcher });

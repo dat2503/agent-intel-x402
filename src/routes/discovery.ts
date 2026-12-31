@@ -46,6 +46,7 @@ export function buildLandingJson(
       "Pay-per-call AI agent intelligence API & MCP server on Cloudflare Workers using the x402 HTTP payment protocol (USDC on Base mainnet).",
     payment: {
       protocol: "x402",
+      x402Version: 2,
       scheme: "exact",
       network: config.network,
       asset: config.asset,
@@ -291,7 +292,7 @@ curl -i "${escapeHtml(resolvedOrigin)}/v1/site-audit?url=https://example.com"
 
 # 2. Retry with a signed x402 payment payload (base64 JSON)
 curl "${escapeHtml(resolvedOrigin)}/v1/site-audit?url=https://example.com" \\
-  -H "X-PAYMENT: &lt;base64-encoded-x402-payment&gt;"
+  -H "PAYMENT-SIGNATURE: &lt;base64-encoded-x402-payment&gt;"
 
 # 3. Free MCP tool discovery (Streamable HTTP JSON-RPC 2.0)
 curl -X POST "${escapeHtml(resolvedOrigin)}/mcp" \\
@@ -330,9 +331,9 @@ export function buildLlmsTxt(
 
 ## How to Pay
 1. Call any paid GET endpoint (or POST /mcp with method "tools/call") without payment to receive HTTP 402 Payment Required with the JSON \`accepts\` array and \`PAYMENT-REQUIRED\` header.
-2. Sign an EIP-3009 USDC authorization for \`maxAmountRequired\` to \`payTo\` on \`${config.network}\`.
-3. Retry the exact request with header \`X-PAYMENT: <base64-json-payload>\` (or \`PAYMENT-SIGNATURE\`).
-4. Receive HTTP 200 JSON plus \`X-PAYMENT-RESPONSE\` settlement receipt header.
+2. Sign an EIP-3009 USDC authorization for \`accepts[0].amount\` to \`payTo\` on \`${config.network}\`.
+3. Retry the exact request with header \`PAYMENT-SIGNATURE: <base64-json-payload>\`.
+4. Receive HTTP 200 JSON plus \`PAYMENT-RESPONSE\` settlement receipt header.
 
 ## Free Discovery Endpoints
 - POST ${resolvedOrigin}/v1/payment-preflight (free, local challenge versus spend-policy check; no wallet or payment)
@@ -385,6 +386,7 @@ export function buildAgentJson(
     },
     payment: {
       protocol: "x402",
+      x402Version: 2,
       scheme: "exact",
       network: config.network,
       asset: config.asset,
@@ -423,7 +425,7 @@ export function buildX402ManifestJson(
 ): Record<string, unknown> {
   const resolvedOrigin = resolveRequestOrigin(origin);
   return {
-    x402Version: 1,
+    x402Version: 2,
     service: SERVICE_NAME,
     version: SERVICE_VERSION,
     url: resolvedOrigin,
@@ -438,14 +440,13 @@ export function buildX402ManifestJson(
         name: ep.name,
         method: ep.method,
         path: ep.path,
-        resource: resourceUrl,
         example: `${resourceUrl}${ep.exampleQuery}`,
         priceUsd: ep.priceUsd,
         maxAmountRequired: ep.maxAmountRequired,
         description: ep.description,
         inputSchema: ep.inputSchema,
         outputDescription: ep.outputDescription,
-        accepts: [buildPaymentRequirements(ep, resourceUrl, config, "http")],
+        ...buildPaymentRequirements(ep, resourceUrl, config),
       };
     }),
   };
@@ -545,14 +546,15 @@ export function buildOpenApiJson(
                 schema: {
                   type: "object",
                   properties: {
-                    x402Version: { type: "integer", example: 1 },
+                    x402Version: { type: "integer", const: 2 },
+                    resource: { type: "object", required: ["url"], properties: { url: { type: "string", format: "uri" } } },
                     error: { type: "string" },
                     accepts: {
                       type: "array",
                       items: { type: "object" },
                     },
                   },
-                  required: ["x402Version", "accepts"],
+                  required: ["x402Version", "resource", "accepts"],
                 },
               },
             },
@@ -599,14 +601,15 @@ export function buildOpenApiJson(
                 schema: {
                   type: "object",
                   properties: {
-                    x402Version: { type: "integer", example: 1 },
+                    x402Version: { type: "integer", const: 2 },
+                    resource: { type: "object", required: ["url"], properties: { url: { type: "string", format: "uri" } } },
                     error: { type: "string" },
                     accepts: {
                       type: "array",
                       items: { type: "object" },
                     },
                   },
-                  required: ["x402Version", "accepts"],
+                  required: ["x402Version", "resource", "accepts"],
                 },
               },
             },
